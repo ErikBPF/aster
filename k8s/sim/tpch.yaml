@@ -36,14 +36,26 @@ spec:
                   sleep 5
                 done
                 if trino --server "$TRINO" --execute "CREATE SCHEMA IF NOT EXISTS polaris.sales" >/dev/null 2>&1; then
+                  ok=1
                   for t in customer lineitem nation orders part partsupp region supplier; do
-                    trino --server "$TRINO" --execute \
+                    if trino --server "$TRINO" --execute \
                       "CREATE TABLE IF NOT EXISTS polaris.sales.$t AS SELECT * FROM tpch.tiny.$t" \
-                      >/dev/null 2>&1 && echo "ensured sales.$t"
+                      >/dev/null 2>&1; then
+                      echo "ensured sales.$t"
+                    else
+                      echo "failed sales.$t"
+                      ok=0
+                    fi
                   done
-                  touch /tmp/tpch-done
+                  # Ready only when every documented table exists.
+                  if [ "$ok" = 1 ]; then
+                    touch /tmp/tpch-done
+                  else
+                    rm -f /tmp/tpch-done
+                  fi
                 else
                   echo "polaris catalog not ready yet"
+                  rm -f /tmp/tpch-done
                 fi
                 sleep 30
               done

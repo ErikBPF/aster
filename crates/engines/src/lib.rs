@@ -721,8 +721,8 @@ impl StarRocksEngine {
         if !status.is_success() {
             // StarRocks reports analyzer/planner failures as HTTP 500 or 400
             // with a JSON `status=FAILED` body. Surface the SQL wording instead
-            // of the generic 502 path; other transport failures stay generic.
-            let body = response.text().await.unwrap_or_default();
+            // of the generic 502 path; an oversized body stays generic.
+            let body = read_starrocks_error_body(response).await.unwrap_or_default();
             return Err(starrocks_http_error(status.as_u16(), &body));
         }
         let max_rows = request.max_rows.unwrap_or(1000);
@@ -782,6 +782,24 @@ fn starrocks_segment(value: &str) -> bool {
 }
 
 const STARROCKS_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const STARROCKS_MAX_ERROR_BYTES: usize = 64 * 1024;
+
+/// Read an error body under the byte cap. `None` when the body is larger than
+/// the cap, so the caller can fall back to the status-only message.
+async fn read_starrocks_error_body(response: reqwest::Response) -> Option<String> {
+    use futures::StreamExt;
+
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if body.len() + chunk.len() > STARROCKS_MAX_ERROR_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    String::from_utf8(body).ok()
+}
 
 async fn read_starrocks_ndjson(
     response: reqwest::Response,
@@ -791,6 +809,7 @@ async fn read_starrocks_ndjson(
 
     let mut stream = response.bytes_stream();
     let mut pending: Vec<u8> = Vec::new();
+    let mut scan_from = 0usize;
     let mut columns: Vec<Column> = Vec::new();
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut truncated = false;
@@ -804,22 +823,27 @@ async fn read_starrocks_ndjson(
             break;
         }
         pending.extend_from_slice(&chunk);
-        let mut start = 0usize;
-        while let Some(relative) = pending[start..].iter().position(|byte| *byte == b'\n') {
-            let end = start + relative;
-            let line = String::from_utf8_lossy(&pending[start..end]);
+        let mut consumed = 0usize;
+        let mut search_from = scan_from;
+        while let Some(relative) = pending[search_from..].iter().position(|byte| *byte == b'\n') {
+            let end = search_from + relative;
+            let line = String::from_utf8_lossy(&pending[consumed..end]);
             let line = line.trim();
             if !line.is_empty() {
                 apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)?;
             }
-            start = end + 1;
+            consumed = end + 1;
+            search_from = consumed;
             if truncated {
                 break;
             }
         }
-        if start > 0 {
-            pending.drain(..start);
+        // Keep the offset of the first byte not yet examined, so an incomplete
+        // row that spans many chunks is scanned once, not once per chunk.
+        if consumed > 0 {
+            pending.drain(..consumed);
         }
+        scan_from = search_from - consumed;
         if truncated {
             break;
         }

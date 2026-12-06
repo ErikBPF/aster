@@ -221,6 +221,8 @@ spec:
                   [ -n "$token" ] || { echo "waiting for polaris..."; sleep 3; }
                 done
 
+                ok=1
+                # Tolerated 409: the in-memory realm may already hold the catalog.
                 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
                   -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
                   -H "Polaris-Realm: $realm" \
@@ -232,35 +234,54 @@ spec:
                          "endpointInternal":"http://rustfs.polaris.svc.cluster.local:9000",
                          "pathStyleAccess":true,
                          "region":"us-west-2"}}}')
-                echo "create catalog -> $code"
+                case "$code" in
+                  200|201|409) echo "create catalog -> $code" ;;
+                  *) echo "create catalog failed -> $code"; ok=0 ;;
+                esac
 
-                curl -s -o /dev/null -X PUT \
-                  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-                  -H "Polaris-Realm: $realm" \
-                  http://polaris:8181/api/management/v1/catalogs/quickstart_catalog/catalog-roles/catalog_admin/grants \
-                  -d '{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}'
+                put() {
+                  curl -fsS -o /dev/null -X PUT -H "Authorization: Bearer $token" \
+                    -H 'Content-Type: application/json' -H "Polaris-Realm: $realm" \
+                    "http://polaris:8181$1" -d "$2" || ok=0
+                }
+                put /api/management/v1/catalogs/quickstart_catalog/catalog-roles/catalog_admin/grants \
+                  '{"type":"catalog","privilege":"CATALOG_MANAGE_CONTENT"}'
 
                 # The user principal used by the Authentik JWT. The external
                 # OIDC principal is matched by preferred_username=alice.
-                curl -s -o /dev/null -X POST \
+                code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
                   -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
                   -H "Polaris-Realm: $realm" \
                   http://polaris:8181/api/management/v1/principals \
-                  -d '{"principal":{"name":"alice"}}'
-                curl -s -o /dev/null -X PUT \
-                  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-                  -H "Polaris-Realm: $realm" \
-                  http://polaris:8181/api/management/v1/principals/alice/principal-roles \
-                  -d '{"principalRole":{"name":"service_admin"}}'
+                  -d '{"principal":{"name":"alice"}}')
+                case "$code" in
+                  200|201|409) ;;
+                  *) echo "create principal failed -> $code"; ok=0 ;;
+                esac
+                put /api/management/v1/principals/alice/principal-roles \
+                  '{"principalRole":{"name":"service_admin"}}'
                 # The catalog role carries CATALOG_MANAGE_CONTENT; attach it to
                 # the service_admin principal role so a token-activated
                 # service_admin can load tables.
-                curl -s -o /dev/null -X PUT \
-                  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-                  -H "Polaris-Realm: $realm" \
-                  http://polaris:8181/api/management/v1/principal-roles/service_admin/catalog-roles/quickstart_catalog \
-                  -d '{"catalogRole":{"name":"catalog_admin"}}'
-                touch /tmp/polaris-setup-done
+                put /api/management/v1/principal-roles/service_admin/catalog-roles/quickstart_catalog \
+                  '{"catalogRole":{"name":"catalog_admin"}}'
+
+                # Readiness is proof, not an attempted write: verify the catalog
+                # and both role links exist before advertising the setup.
+                if [ "$ok" = 1 ] \
+                  && curl -fsS -H "Authorization: Bearer $token" -H "Polaris-Realm: $realm" \
+                       http://polaris:8181/api/management/v1/catalogs/quickstart_catalog >/dev/null \
+                  && curl -fsS -H "Authorization: Bearer $token" -H "Polaris-Realm: $realm" \
+                       http://polaris:8181/api/management/v1/principals/alice/principal-roles \
+                       | grep -q service_admin \
+                  && curl -fsS -H "Authorization: Bearer $token" -H "Polaris-Realm: $realm" \
+                       http://polaris:8181/api/management/v1/principal-roles/service_admin/catalog-roles/quickstart_catalog \
+                       | grep -q catalog_admin; then
+                  touch /tmp/polaris-setup-done
+                else
+                  echo "polaris setup incomplete; readiness withheld"
+                  rm -f /tmp/polaris-setup-done
+                fi
                 sleep 20
               done
           readinessProbe:

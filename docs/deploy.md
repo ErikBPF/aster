@@ -163,9 +163,8 @@ metastore, inline dev credentials and static RustFS keys; do not reuse it.
 ```sh
 just build-minikube
 just stack-up sim
-kubectl -n authentik port-forward --address 0.0.0.0 svc/authentik-server 19000:19000 &
-kubectl -n starrocks port-forward --address 0.0.0.0 svc/starrocks-fe 18031:8030 &
-kubectl -n aster port-forward --address 0.0.0.0 svc/aster-server 8080:80 &
+# Loopback only: these services carry development credentials.
+kubectl -n authentik port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 &
 AUTHENTIK_URL=http://127-0-0-1.sslip.io:19000 \
   AUTHENTIK_BOOTSTRAP_TOKEN=sim-authentik-bootstrap-token \
   ASTER_OIDC_CLIENT_SECRET=sim-aster-oidc-secret \
@@ -183,7 +182,12 @@ The setup prints Alice's UUID. Patch the server grant with it:
 ```sh
 kubectl -n aster set env deployment/aster-server \
   ASTER_GRANTS="alice:starrocks,<alice-uuid>:starrocks"
+kubectl -n aster rollout status deployment/aster-server --timeout=180s
+kubectl -n aster port-forward --address 127.0.0.1 svc/aster-server 8080:80 &
 ```
+
+The grant change replaces the pod, so start the Aster forward only after the
+rollout finishes.
 
 Open **exactly** `http://127.0.0.1:8080`, sign in as `alice` /
 `sim-alice-password`, then click the `Compute:` and `Data:` toolbar labels and

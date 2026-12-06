@@ -249,12 +249,17 @@ impl AppConfig {
             if engine.kind == "starrocks"
                 && !engine.endpoint.starts_with("https://")
                 && std::env::var("ASTER_SIM_MODE").as_deref() != Ok("1")
-                && self.catalog_bindings.iter().any(|binding| {
-                    binding.engine == engine.id && binding.policy == BindingPolicy::Protected
-                })
+                && (engine
+                    .credential
+                    .as_ref()
+                    .is_some_and(|credential| !credential.password.is_empty())
+                    || self.catalog_bindings.iter().any(|binding| {
+                        binding.engine == engine.id && binding.policy == BindingPolicy::Protected
+                    }))
             {
                 return Err(CoreError::Invalid(
-                    "protected StarRocks requires an HTTPS endpoint".into(),
+                    "StarRocks Basic credentials or protected bindings require an HTTPS endpoint"
+                        .into(),
                 ));
             }
         }
@@ -576,6 +581,24 @@ mod tests {
         ] {
             assert!(parse_engines(spec).is_err(), "accepted {spec}");
         }
+    }
+
+    #[test]
+    fn starrocks_cleartext_basic_credentials_require_simulation() {
+        if std::env::var("ASTER_SIM_MODE").as_deref() == Ok("1") {
+            return;
+        }
+        let mut config = AppConfig {
+            bind: String::new(),
+            engines: parse_engines("sr;starrocks;http://starrocks:8030;;root:secret").unwrap(),
+            catalogs: vec![],
+            catalog_bindings: vec![],
+            default_engine: None,
+            default_catalog: None,
+        };
+        assert!(config.validate_catalog_bindings().is_err());
+        config.engines[0].endpoint = "https://starrocks:8443".into();
+        assert!(config.validate_catalog_bindings().is_ok());
     }
 
     #[test]

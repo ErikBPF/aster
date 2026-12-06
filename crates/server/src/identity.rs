@@ -267,13 +267,18 @@ fn engine_token(
     if value.len() > 16_384 || value.chars().any(char::is_control) {
         return None;
     }
-    let lifetime = lifetime?;
-    let expires_at = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
-        .as_secs() as i64
-        + lifetime.as_secs() as i64
-        - 30;
+        .as_secs() as i64;
+    // Providers may omit `expires_in` even when the JWT carries `exp`. The
+    // fallback only bounds the local lifetime; the backend still verifies the
+    // signature against its own JWKS.
+    let seconds = match lifetime {
+        Some(lifetime) => lifetime.as_secs() as i64,
+        None => jwt_lifetime_seconds(value, now)?,
+    };
+    let expires_at = now + seconds - 30;
     if expires_at <= 0 {
         return None;
     }
@@ -281,6 +286,21 @@ fn engine_token(
         value: value.to_string(),
         expires_at,
     })
+}
+
+/// Bounded lifetime from a JWT `exp` claim: positive, at most 24 hours out.
+fn jwt_lifetime_seconds(jwt: &str, now: i64) -> Option<i64> {
+    let payload = jwt.split('.').nth(1)?;
+    let bytes = B64
+        .decode(payload)
+        .or_else(|_| {
+            base64::engine::general_purpose::URL_SAFE.decode(payload.trim_end_matches('='))
+        })
+        .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let expiry = value.get("exp")?.as_i64()?;
+    let lifetime = expiry - now;
+    (lifetime > 30 && lifetime <= 24 * 60 * 60).then_some(lifetime)
 }
 
 /// Highest matching group wins; everyone else is a viewer.
@@ -413,6 +433,24 @@ mod tests {
             map_roles(&["/aster-admins".into()], cfg.0, cfg.1),
             vec![Role::Admin]
         );
+    }
+
+    #[test]
+    fn engine_token_falls_back_to_bounded_jwt_expiry() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let jwt = jwt_with(&format!(r#"{{"sub":"alice","exp":{}}}"#, now + 600));
+        let token = engine_token(&jwt, None).expect("exp fallback");
+        assert!(token.expires_at > now + 500);
+        assert!(engine_token(&jwt, Some(Duration::from_secs(120))).is_some());
+        assert!(engine_token("opaque-token", None).is_none());
+        let expired = jwt_with(&format!(r#"{{"exp":{}}}"#, now - 60));
+        assert!(engine_token(&expired, None).is_none());
+        let too_long = jwt_with(&format!(r#"{{"exp":{}}}"#, now + 48 * 60 * 60));
+        assert!(engine_token(&too_long, None).is_none());
     }
 
     #[test]
