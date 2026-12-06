@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::{io::Read, time::Duration};
 
 use aster_core::{
-    Column, CoreError, EngineConfig, EngineId, EngineInfo, Health, QueryEngine, QueryRequest,
-    QueryResult, Result, TrinoDelegationConfig,
+    Column, CoreError, EngineConfig, EngineId, EngineIdentity, EngineInfo, Health, QueryEngine,
+    QueryRequest, QueryResult, Result, TrinoDelegationConfig,
 };
 use async_trait::async_trait;
 
@@ -63,6 +63,11 @@ impl TrinoEngine {
         if pem.len() > 65_536 {
             return Err(CoreError::Unauthorized(
                 "Trino trust root unavailable".into(),
+            ));
+        }
+        if !delegation.passthrough && delegation.token_file.is_empty() {
+            return Err(CoreError::Invalid(
+                "invalid protected Trino endpoint".into(),
             ));
         }
         let certificate = reqwest::Certificate::from_pem(&pem)
@@ -214,13 +219,19 @@ impl QueryEngine for TrinoEngine {
     async fn health(&self) -> Health {
         let url = format!("{}/v1/info", self.info.endpoint.trim_end_matches('/'));
         let request = if let Some((delegation, client)) = &self.delegation {
-            let Ok(token) = Self::service_token(delegation) else {
-                return Health::Unavailable;
-            };
-            client
-                .get(url)
-                .bearer_auth(token)
-                .header("X-Trino-User", "aster_service")
+            if delegation.passthrough {
+                // A shared health probe cannot act as a signed-in user. Trino's
+                // info endpoint stays readable without a credential.
+                client.get(url)
+            } else {
+                let Ok(token) = Self::service_token(delegation) else {
+                    return Health::Unavailable;
+                };
+                client
+                    .get(url)
+                    .bearer_auth(token)
+                    .header("X-Trino-User", "aster_service")
+            }
         } else {
             self.client.get(url)
         };
@@ -234,19 +245,37 @@ impl QueryEngine for TrinoEngine {
     async fn execute_as_verified(
         &self,
         request: QueryRequest,
-        subject: &str,
+        identity: &EngineIdentity,
     ) -> Result<QueryResult> {
         let Some((delegation, client)) = &self.delegation else {
             return Err(CoreError::Unauthorized(
                 "Trino authenticated delegation is not configured".into(),
             ));
         };
-        if subject.is_empty() || subject.len() > 256 || subject.chars().any(char::is_control) {
+        if identity.subject.is_empty()
+            || identity.subject.len() > 256
+            || identity.subject.chars().any(char::is_control)
+        {
             return Err(CoreError::Unauthorized("invalid Trino subject".into()));
         }
-        let token = Self::service_token(delegation)?;
+        let token = if delegation.passthrough {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs() as i64)
+                .unwrap_or_default();
+            identity
+                .valid_token(now)
+                .ok_or_else(|| {
+                    CoreError::Unauthorized(
+                        "verified engine credential is missing or expired".into(),
+                    )
+                })?
+                .to_string()
+        } else {
+            Self::service_token(delegation)?
+        };
         let mut headers = statement_headers(&self.info, &request);
-        let user = reqwest::header::HeaderValue::from_str(subject)
+        let user = reqwest::header::HeaderValue::from_str(&identity.subject)
             .map_err(|_| CoreError::Unauthorized("invalid Trino subject".into()))?;
         let mut bearer = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
             .map_err(|_| CoreError::Unauthorized("Trino delegation unavailable".into()))?;
@@ -413,13 +442,14 @@ impl QueryEngine for SparkEngine {
     async fn execute_as_verified(
         &self,
         request: QueryRequest,
-        subject: &str,
+        identity: &EngineIdentity,
     ) -> Result<QueryResult> {
         let Some(token_for) = &self.protected_token_for else {
             return Err(CoreError::Unauthorized(
                 "Spark authenticated proxy is not configured".into(),
             ));
         };
+        let subject = identity.subject.as_str();
         if subject.is_empty() || subject.len() > 256 || subject.chars().any(char::is_control) {
             return Err(CoreError::Unauthorized("invalid Spark subject".into()));
         }
@@ -606,6 +636,8 @@ fn connect_url(endpoint: &str) -> String {
 
 pub struct StarRocksEngine {
     info: EngineInfo,
+    client: reqwest::Client,
+    credential: Option<aster_core::EngineCredential>,
 }
 
 impl StarRocksEngine {
@@ -613,16 +645,237 @@ impl StarRocksEngine {
         id: impl Into<String>,
         endpoint: impl Into<String>,
         routing_group: Option<String>,
-    ) -> Self {
-        Self {
+        credential: Option<aster_core::EngineCredential>,
+    ) -> Result<Self> {
+        let endpoint = endpoint.into();
+        let url = reqwest::Url::parse(&endpoint)
+            .map_err(|_| CoreError::Invalid("invalid StarRocks endpoint".into()))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(url.path(), "" | "/")
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(CoreError::Invalid("invalid StarRocks endpoint".into()));
+        }
+        Ok(Self {
             info: EngineInfo {
                 id: EngineId::new(id),
                 kind: "starrocks".into(),
-                endpoint: endpoint.into(),
+                endpoint: endpoint.trim_end_matches('/').to_string(),
                 routing_group,
             },
+            client: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(60))
+                .build()
+                .map_err(|_| CoreError::Invalid("invalid StarRocks client".into()))?,
+            credential,
+        })
+    }
+
+    async fn execute_with(
+        &self,
+        request: QueryRequest,
+        credential: Option<&aster_core::EngineCredential>,
+        bearer: Option<&str>,
+    ) -> Result<QueryResult> {
+        let catalog = request
+            .catalog
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("default_catalog");
+        let schema = request.schema.as_deref().filter(|value| !value.is_empty());
+        let url = starrocks_url(&self.info.endpoint, catalog, schema)?;
+        let sql = request.sql.trim_end();
+        let sql = if sql.ends_with(';') {
+            sql.to_string()
+        } else {
+            format!("{sql};")
+        };
+        let mut builder = self
+            .client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .json(&serde_json::json!({ "query": sql }));
+        if let Some(token) = bearer {
+            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|_| CoreError::Unauthorized("StarRocks credential unavailable".into()))?;
+            value.set_sensitive(true);
+            builder = builder.header(reqwest::header::AUTHORIZATION, value);
+        } else if let Some(credential) = credential {
+            builder = builder.basic_auth(&credential.username, Some(&credential.password));
+        }
+        let response = builder
+            .send()
+            .await
+            .map_err(|_| CoreError::Engine("StarRocks request failed".into()))?;
+        let status = response.status();
+        if matches!(status.as_u16(), 401 | 403) {
+            return Err(CoreError::Unauthorized(
+                "StarRocks credential rejected".into(),
+            ));
+        }
+        if !status.is_success() {
+            // StarRocks reports analyzer/planner failures as HTTP 500 or 400
+            // with a JSON `status=FAILED` body. Surface the SQL wording instead
+            // of the generic 502 path; other transport failures stay generic.
+            let body = response.text().await.unwrap_or_default();
+            return Err(starrocks_http_error(status.as_u16(), &body));
+        }
+        let max_rows = request.max_rows.unwrap_or(1000);
+        read_starrocks_ndjson(response, max_rows).await
+    }
+}
+
+/// A StarRocks failure is a statement error when it carries the documented
+/// `status=FAILED` JSON; anything else is an engine/transport problem.
+fn starrocks_http_error(status: u16, body: &str) -> CoreError {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+        if value.get("status").and_then(|status| status.as_str()) == Some("FAILED") {
+            let message = value
+                .get("msg")
+                .and_then(|msg| msg.as_str())
+                .unwrap_or("StarRocks query failed")
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(2000)
+                .collect::<String>();
+            return CoreError::Query(message);
         }
     }
+    CoreError::Engine(format!("StarRocks returned HTTP {status}"))
+}
+
+/// StarRocks answers `POST /api/v1/catalogs/<catalog>[/databases/<db>]/sql`
+/// with newline-delimited JSON. Only SELECT/SHOW/EXPLAIN/KILL are supported by
+/// the API; the adapter passes the statement through and maps errors.
+fn starrocks_url(base: &str, catalog: &str, schema: Option<&str>) -> Result<String> {
+    if !starrocks_segment(catalog) || schema.is_some_and(|value| !starrocks_segment(value)) {
+        return Err(CoreError::Invalid(
+            "invalid StarRocks catalog or schema".into(),
+        ));
+    }
+    let mut url = reqwest::Url::parse(&format!("{}/", base.trim_end_matches('/')))
+        .map_err(|_| CoreError::Invalid("invalid StarRocks endpoint".into()))?;
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| CoreError::Invalid("invalid StarRocks endpoint".into()))?;
+        segments.extend(["api", "v1", "catalogs", catalog]);
+        if let Some(schema) = schema {
+            segments.extend(["databases", schema]);
+        }
+        segments.push("sql");
+    }
+    Ok(url.to_string())
+}
+
+fn starrocks_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+        })
+}
+
+const STARROCKS_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+async fn read_starrocks_ndjson(
+    response: reqwest::Response,
+    max_rows: usize,
+) -> Result<QueryResult> {
+    use futures::StreamExt;
+
+    let mut stream = response.bytes_stream();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut columns: Vec<Column> = Vec::new();
+    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
+    let mut truncated = false;
+    let mut received = 0usize;
+
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| CoreError::Engine("invalid StarRocks response".into()))?;
+        received += chunk.len();
+        if received > STARROCKS_MAX_RESPONSE_BYTES {
+            truncated = true;
+            break;
+        }
+        pending.extend_from_slice(&chunk);
+        let mut start = 0usize;
+        while let Some(relative) = pending[start..].iter().position(|byte| *byte == b'\n') {
+            let end = start + relative;
+            let line = String::from_utf8_lossy(&pending[start..end]);
+            let line = line.trim();
+            if !line.is_empty() {
+                apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)?;
+            }
+            start = end + 1;
+            if truncated {
+                break;
+            }
+        }
+        if start > 0 {
+            pending.drain(..start);
+        }
+        if truncated {
+            break;
+        }
+    }
+    if !truncated && !pending.is_empty() {
+        let line = String::from_utf8_lossy(&pending);
+        let line = line.trim();
+        if !line.is_empty() {
+            apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)?;
+        }
+    }
+    // Dropping the stream closes the connection, which cancels the query.
+    Ok(QueryResult {
+        columns,
+        rows,
+        truncated,
+    })
+}
+
+fn apply_starrocks_line(
+    line: &str,
+    columns: &mut Vec<Column>,
+    rows: &mut Vec<Vec<serde_json::Value>>,
+    max_rows: usize,
+    truncated: &mut bool,
+) -> Result<()> {
+    let value: serde_json::Value = serde_json::from_str(line)
+        .map_err(|_| CoreError::Engine("invalid StarRocks response".into()))?;
+    if value.get("status").and_then(|status| status.as_str()) == Some("FAILED") {
+        let message = value
+            .get("msg")
+            .and_then(|msg| msg.as_str())
+            .unwrap_or("StarRocks query failed")
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(2000)
+            .collect::<String>();
+        return Err(CoreError::Query(message));
+    }
+    if let Some(meta) = value.get("meta").and_then(|meta| meta.as_array()) {
+        *columns = meta
+            .iter()
+            .map(|column| Column {
+                name: column["name"].as_str().unwrap_or_default().to_string(),
+                data_type: column["type"].as_str().unwrap_or_default().to_string(),
+            })
+            .collect();
+    }
+    if let Some(data) = value.get("data").and_then(|data| data.as_array()) {
+        if rows.len() >= max_rows {
+            *truncated = true;
+        } else {
+            rows.push(data.clone());
+        }
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -632,13 +885,32 @@ impl QueryEngine for StarRocksEngine {
     }
 
     async fn health(&self) -> Health {
-        Health::Unavailable
+        let url = format!("{}/api/health", self.info.endpoint.trim_end_matches('/'));
+        match self.client.get(url).send().await {
+            Ok(response) if response.status().is_success() => Health::Healthy,
+            Ok(_) => Health::Degraded,
+            Err(_) => Health::Unavailable,
+        }
     }
 
-    async fn execute(&self, _request: QueryRequest) -> Result<QueryResult> {
-        Err(CoreError::Engine(
-            "starrocks engine plugin not implemented yet".into(),
-        ))
+    async fn execute(&self, request: QueryRequest) -> Result<QueryResult> {
+        self.execute_with(request, self.credential.as_ref(), None)
+            .await
+    }
+
+    async fn execute_as_verified(
+        &self,
+        request: QueryRequest,
+        identity: &EngineIdentity,
+    ) -> Result<QueryResult> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs() as i64)
+            .unwrap_or_default();
+        let token = identity.valid_token(now).ok_or_else(|| {
+            CoreError::Unauthorized("verified StarRocks credential is missing or expired".into())
+        })?;
+        self.execute_with(request, None, Some(token)).await
     }
 }
 
@@ -787,7 +1059,8 @@ pub fn engine_from_config(config: &EngineConfig) -> Result<Arc<dyn QueryEngine>>
             &config.id,
             &config.endpoint,
             routing_group,
-        )),
+            config.credential.clone(),
+        )?),
         // Demo provider: canned rows, for local UI work only.
         "mock" => Arc::new(MockEngine::new(&config.id, &config.endpoint, routing_group)),
         other => return Err(CoreError::Invalid(format!("unknown engine kind: {other}"))),
@@ -806,6 +1079,7 @@ mod tests {
             endpoint: "http://engine.invalid:8080".into(),
             routing_group: None,
             delegation: None,
+            credential: None,
         }
     }
 
@@ -987,12 +1261,114 @@ mod tests {
         for engine in [
             engine_from_config(&engine_config("trino")).unwrap(),
             engine_from_config(&engine_config("spark")).unwrap(),
+            engine_from_config(&engine_config("starrocks")).unwrap(),
         ] {
             assert!(matches!(
-                engine.execute_as_verified(request.clone(), "alice").await,
+                engine
+                    .execute_as_verified(request.clone(), &EngineIdentity::subject("alice"))
+                    .await,
                 Err(CoreError::Unauthorized(_))
             ));
         }
+    }
+
+    #[test]
+    fn starrocks_sql_url_names_the_catalog_and_optional_database() {
+        assert_eq!(
+            starrocks_url("http://starrocks:8030/", "default_catalog", None).unwrap(),
+            "http://starrocks:8030/api/v1/catalogs/default_catalog/sql"
+        );
+        assert_eq!(
+            starrocks_url("http://starrocks:8030", "iceberg", Some("sales")).unwrap(),
+            "http://starrocks:8030/api/v1/catalogs/iceberg/databases/sales/sql"
+        );
+        assert!(starrocks_url("http://starrocks:8030", "bad/name", None).is_err());
+        assert!(starrocks_url("http://starrocks:8030", "default_catalog", Some("")).is_err());
+    }
+
+    #[test]
+    fn starrocks_http_failures_preserve_analyzer_messages() {
+        let error = starrocks_http_error(
+            500,
+            r#"{"status":"FAILED","code":"1","msg":"Column 'total_prices' cannot be resolved."}"#,
+        );
+        assert!(matches!(
+            error,
+            CoreError::Query(message) if message.contains("total_prices")
+        ));
+        let transport = starrocks_http_error(500, "<html>proxy failure</html>");
+        assert!(matches!(transport, CoreError::Engine(_)));
+    }
+
+    #[test]
+    fn starrocks_ndjson_yields_columns_rows_and_failures() {
+        let mut columns = Vec::new();
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        for line in [
+            r#"{"connectionId":7}"#,
+            r#"{"meta":[{"name":"id","type":"int(11)"},{"name":"label","type":"varchar"}]}"#,
+            r#"{"data":[1,"alpha"]}"#,
+            r#"{"data":[2,null]}"#,
+            r#"{"statistics":{"returnRows":2}}"#,
+        ] {
+            apply_starrocks_line(line, &mut columns, &mut rows, 10, &mut truncated).unwrap();
+        }
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].name, "id");
+        assert_eq!(columns[1].data_type, "varchar");
+        assert_eq!(rows[1][1], serde_json::Value::Null);
+        assert!(!truncated);
+
+        let mut columns = Vec::new();
+        let mut rows = Vec::new();
+        let mut truncated = false;
+        apply_starrocks_line(
+            r#"{"data":[1]}"#,
+            &mut columns,
+            &mut rows,
+            1,
+            &mut truncated,
+        )
+        .unwrap();
+        apply_starrocks_line(
+            r#"{"data":[2]}"#,
+            &mut columns,
+            &mut rows,
+            1,
+            &mut truncated,
+        )
+        .unwrap();
+        assert!(truncated);
+        assert_eq!(rows.len(), 1);
+
+        let error = apply_starrocks_line(
+            r#"{"status":"FAILED","msg":"Access denied for table orders"}"#,
+            &mut columns,
+            &mut rows,
+            10,
+            &mut truncated,
+        )
+        .unwrap_err();
+        assert!(matches!(error, CoreError::Query(message) if message.contains("Access denied")));
+    }
+
+    #[test]
+    fn starrocks_endpoint_and_credential_are_not_leaked_in_debug() {
+        let config = EngineConfig {
+            id: "sr".into(),
+            kind: "starrocks".into(),
+            endpoint: "http://starrocks:8030".into(),
+            routing_group: None,
+            delegation: None,
+            credential: Some(aster_core::EngineCredential {
+                username: "root".into(),
+                password: "s3cr3t".into(),
+            }),
+        };
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("s3cr3t"), "{printed}");
+        assert!(printed.contains("root"));
     }
 
     #[test]

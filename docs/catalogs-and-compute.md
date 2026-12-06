@@ -157,18 +157,22 @@ evidence.
 | Cube | Browse compiled semantic metadata read-only. | It is a metadata view, not a SQL execution target. |
 | OpenMetadata | Browse databases, schemas, tables and columns read-only. | It does not authorize Aster SQL. |
 | Nessie, Unity | Registered kinds with unavailable stub adapters. | Do not select them for a working catalog. |
-| Trino, Trino Gateway | Execute SQL over HTTP for disposable unprotected bindings. Protected Trino can use HTTPS, a rotating service JWT file, a pinned CA and the verified session subject as `X-Trino-User`; optional routing group sends `X-Trino-Routing-Group`. | Trino must authenticate the delegation identity, constrain impersonation, and enforce catalog/table policy. Aster's current stack has not provisioned that identity or enabled this path. |
+| Trino, Trino Gateway | Execute SQL over HTTP for disposable unprotected bindings. Protected Trino can use HTTPS, a rotating service JWT file, a pinned CA and the verified session subject as `X-Trino-User`; in `passthrough` mode it sends the signed-in user's Authentik access token instead, and Trino validates it against the issuer's JWKS. Optional routing group sends `X-Trino-Routing-Group`. | Trino must authenticate the delegation identity or provider token, constrain impersonation, and enforce catalog/table policy. The current stack has not provisioned a protected binding. |
 | Spark Connect | Execute SQL through a Spark session. | Per-query catalog switching is not implemented. |
-| StarRocks | Registered engine stub. | Health is unavailable and execution returns an error. |
+| StarRocks | Execute SELECT/SHOW/EXPLAIN/KILL over the FE HTTP SQL API (`/api/v1/catalogs/.../sql`), parse the newline-delimited JSON result, send a configured Basic credential, and accept a verified provider Bearer token on a protected binding. Health reads `/api/health`. | The HTTP API does not run DDL/DML. JWT login needs a security integration; StarRocks 4.1 does not accept Bearer on the HTTP SQL API, so the sim uses 4.2. Per-user data authorization is delegated to Polaris with `catalog.access.control=allowall` plus public catalog USAGE; Ranger is only needed for StarRocks-native fine-grained checks. |
 | Mock | Canned rows and metadata for local UI work. | Never evidence of a live data backend. |
 
 `ASTER_ENGINES` accepts comma-separated `id;kind;endpoint[;routing_group]`
-entries. Only protected Trino may add `;token_file;ca_file` after the routing
-group (use an empty fourth field when there is no group). Both paths must be
-absolute and the endpoint must use HTTPS. The token file contains a short-lived
-service JWT issued and rotated outside Aster; Aster reads it per query and
-trusts only the configured CA. The local V3b1b gate proves this path with
-synthetic verified sessions, not a production issuer or rotation service.
+entries. Protected Trino uses `;token_file;ca_file` after the routing group
+(use an empty fourth field when there is no group); append a seventh field
+`passthrough` to send the signed-in user's provider token instead of the
+service token. A StarRocks entry may add a fifth field `user:password` for the
+dev HTTP SQL API; keep it in the deployment secret mechanism. Trino CA files
+must be absolute and protected Trino endpoints must use HTTPS. The token file
+contains a short-lived service JWT issued and rotated outside Aster; Aster reads
+it per query and trusts only the configured CA. The local V3b1b gate proves the
+service-token path with synthetic verified sessions, not a production issuer or
+rotation service.
 `ASTER_CATALOGS` accepts
 `id;kind;endpoint[;catalog[;token[;credential]]]` entries; the fourth field
 has provider-specific meaning. See [`AppConfig`](../crates/core/src/config.rs)
@@ -178,6 +182,20 @@ Git. `ASTER_DEFAULT_ENGINE` and `ASTER_DEFAULT_CATALOG` choose default IDs.
 The bare mock quickstart, Compose, Helm and local stack each declare a
 binding; an empty binding set refuses queries. Aster validates malformed,
 duplicate or unknown references at startup.
+
+**Provider-token passthrough.** A verified OIDC session keeps the provider
+access token while it is unexpired; the browser never receives it. A protected
+Trino entry ending in `;passthrough` sends that token as `Authorization: Bearer`
+and the verified subject as `X-Trino-User`. Trino must validate the issuer,
+audience and JWKS, and its access-control rules decide the query. This is a
+validation path: the token still carries the Aster client audience, so a
+production deployment should use a dedicated engine-audience token or a
+delegated service identity. `tests/authentik-passthrough.py` proves the live
+path with a disposable Authentik and a TLS Trino; it prints
+`authentik-passthrough-validation OK`. The StarRocks adapter has the same
+Bearer seam, but per-user StarRocks authorization through a JWT security
+integration needs Apache Ranger; without it, the local stack uses the
+unprotected Basic credential.
 
 ### S6 catalog reliability candidate
 

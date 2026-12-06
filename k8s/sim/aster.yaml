@@ -1,0 +1,338 @@
+# The aster half of the self-contained dev stack: its metadata Postgres, its
+# Valkey and the server itself. Deployed by `just stack-up <profile>` (devspace).
+#
+# Local-only: inline dev secrets, no Vault, no ingress. The server image is built
+# by `just build-minikube` and side-loaded into minikube, so it carries no digest
+# yet. The shared-cluster path (published image digests, ExternalSecret,
+# NetworkPolicy) lives in the Helm chart under charts/aster.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: aster-oidc
+  namespace: aster
+type: Opaque
+stringData:
+  client-secret: sim-aster-oidc-secret
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres
+  namespace: aster
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: aster
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:17-alpine
+          env:
+            - name: POSTGRES_DB
+              value: aster
+            - name: POSTGRES_USER
+              value: aster
+            - name: POSTGRES_PASSWORD
+              value: aster
+          ports:
+            - containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "aster"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: aster
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: valkey
+  namespace: aster
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+  namespace: aster
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: valkey
+  template:
+    metadata:
+      labels:
+        app: valkey
+    spec:
+      securityContext:
+        # The upstream valkey image runs as root, like the postgres one above.
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: valkey
+          image: docker.io/valkey/valkey:9.1.2-alpine
+          args: ["valkey-server", "--requirepass", "aster-dev", "--appendonly", "yes"]
+          ports:
+            - containerPort: 6379
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            exec:
+              command: ["valkey-cli", "-a", "aster-dev", "ping"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          securityContext:
+            # No capability drop: the image's entrypoint chowns /data and drops
+            # privileges itself, which needs CAP_CHOWN/CAP_SETUID.
+            allowPrivilegeEscalation: false
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: valkey
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+  namespace: aster
+spec:
+  selector:
+    app: valkey
+  ports:
+    - port: 6379
+      targetPort: 6379
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: catalog-assets
+  namespace: aster
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aster-server
+  namespace: aster
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: aster-server
+  template:
+    metadata:
+      labels:
+        app: aster-server
+    spec:
+      hostAliases:
+        - ip: 10.106.53.228
+          hostnames: ["127-0-0-1.sslip.io"]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: catalog-assets-init
+          image: aster-server:local
+          command:
+            - sh
+            - -c
+            - |
+              if [ ! -d /data/catalog-assets/.git ]; then
+                git init -q /data/catalog-assets
+              fi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: catalog-assets
+              mountPath: /data/catalog-assets
+      containers:
+        - name: server
+          image: aster-server:local
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: ASTER_BIND
+              value: 0.0.0.0:8080
+            - name: DATABASE_URL
+              value: postgres://aster:aster@postgres:5432/aster
+            - name: ASTER_STATE_URL
+              value: redis://:aster-dev@valkey:6379
+            # Authentik OIDC, so a browser login yields a verified session
+            # (required before a protected catalog binding may run). The client
+            # secret is not in git; it comes from the aster-oidc Secret.
+            - name: ASTER_OIDC_ISSUER
+              value: http://127-0-0-1.sslip.io:19000/application/o/aster/
+            - name: ASTER_OIDC_CLIENT_ID
+              value: aster
+            - name: ASTER_OIDC_REDIRECT_URI
+              value: http://127.0.0.1:8080/callback
+            - name: ASTER_OIDC_ADMIN_GROUP
+              value: aster-admins
+            - name: ASTER_OIDC_EDITOR_GROUP
+              value: aster-editors
+            - name: ASTER_IDP_GROUPS_CLAIM
+              value: groups
+            - name: ASTER_IDP_SCOPES
+              value: openid,profile,email,groups
+            - name: ASTER_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: aster-oidc
+                  key: client-secret
+            # The simulation's only engine: StarRocks validates the Authentik
+            # JWT and passes it to Polaris through its Iceberg REST catalog.
+            - name: ASTER_ENGINES
+              value: 'starrocks;starrocks;http://starrocks-fe.starrocks.svc.cluster.local:8030'
+            - name: ASTER_DEFAULT_ENGINE
+              value: starrocks
+            # The Iceberg REST catalog this stack seeds (see k8s/stack/polaris.yaml).
+            # The id matches the Trino connector name in k8s/stack/trino.yaml, so
+            # it is also the qualifier a cell types: `polaris.sales.part`.
+            # Last field is the OAuth2 client id:secret aster exchanges for a token.
+            - name: ASTER_CATALOGS
+              value: polaris;polaris;http://polaris.polaris.svc.cluster.local:8181;quickstart_catalog;;root:s3cr3t
+            - name: ASTER_CATALOG_BINDINGS
+              # The StarRocks engine is protected: it receives the verified
+              # OIDC access token and forwards it to Polaris. The dev-only
+              # metadata opt-in below lets a signed-in user see the catalog and
+              # engine names; execution still uses execute_as_verified.
+              value: polaris;starrocks;polaris;protected
+            - name: ASTER_ALLOW_PROTECTED_METADATA
+              value: "1"
+            - name: ASTER_SIM_MODE
+              value: "1"
+            - name: ASTER_DEFAULT_CATALOG
+              value: polaris
+            - name: ASTER_GRANTS
+              # Authentik provider uses sub_mode=user_uuid; the setup script
+              # prints Alice's UUID and the deployment is patched with it.
+              value: alice:starrocks,2ba656a9-572e-471a-a8cd-5696462d1bbe:starrocks
+            # The notebook emptyDir is root-owned while the server runs as 65532,
+            # so git's dubious-ownership check would refuse it. Scope the
+            # exception to that one path instead of running the pod as root.
+            - name: GIT_CONFIG_COUNT
+              value: "1"
+            - name: GIT_CONFIG_KEY_0
+              value: safe.directory
+            - name: GIT_CONFIG_VALUE_0
+              value: /data/notebooks
+            - name: ASTER_NOTEBOOK_DIR
+              value: /data/notebooks
+            - name: ASTER_CONTRACTS_DIR
+              value: /etc/aster/contracts
+            - name: ASTER_CATALOG_ASSETS_DIR
+              value: /data/catalog-assets
+            - name: ASTER_METRICS_BIND
+              value: 0.0.0.0:9090
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: notebooks
+              mountPath: /data/notebooks
+            - name: catalog-assets
+              mountPath: /data/catalog-assets
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: notebooks
+          emptyDir: {}
+        - name: catalog-assets
+          persistentVolumeClaim:
+            claimName: catalog-assets
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: aster-server
+  namespace: aster
+spec:
+  selector:
+    app: aster-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

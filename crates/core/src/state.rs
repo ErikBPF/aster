@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::Role;
+use crate::engine::EngineToken;
 use crate::error::{CoreError, Result};
 use crate::identity::Identity;
 
@@ -32,6 +33,10 @@ pub struct SessionRecord {
     /// development sessions default to false, even if they carry old claims.
     #[serde(default)]
     pub verified: bool,
+    /// Short-lived provider access token for backend identity passthrough.
+    /// Absent for old, development and provider-less sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_token: Option<EngineToken>,
     pub created_at: i64,
     pub last_seen: i64,
     pub user_agent: Option<String>,
@@ -54,6 +59,7 @@ impl SessionRecord {
             groups,
             user_uuid: None,
             verified: false,
+            engine_token: None,
             created_at: now,
             last_seen: now,
             user_agent,
@@ -79,6 +85,17 @@ pub trait SessionRegistry: Send + Sync {
         user_agent: Option<String>,
         now: i64,
     ) -> Result<SessionRecord>;
+    /// Same as `create_verified`, plus the provider access token used for
+    /// backend identity passthrough. The default keeps older stores honest.
+    async fn create_verified_with_token(
+        &self,
+        identity: &Identity,
+        _engine_token: Option<EngineToken>,
+        user_agent: Option<String>,
+        now: i64,
+    ) -> Result<SessionRecord> {
+        self.create_verified(identity, user_agent, now).await
+    }
     /// `None` when the id is unknown or has been idle past the timeout.
     async fn get(&self, sid: &str, now: i64) -> Result<Option<SessionRecord>>;
     async fn revoke(&self, sid: &str) -> Result<()>;
@@ -171,6 +188,7 @@ impl SessionRegistry for InMemorySessions {
             groups,
             user_uuid: None,
             verified: false,
+            engine_token: None,
             created_at: now,
             last_seen: now,
             user_agent,
@@ -203,6 +221,25 @@ impl SessionRegistry for InMemorySessions {
             .map_err(|_| CoreError::Storage("session store poisoned".into()))?
             .insert(record.sid.clone(), record.clone());
         Ok(record)
+    }
+
+    async fn create_verified_with_token(
+        &self,
+        identity: &Identity,
+        engine_token: Option<EngineToken>,
+        user_agent: Option<String>,
+        now: i64,
+    ) -> Result<SessionRecord> {
+        let record = self.create_verified(identity, user_agent, now).await?;
+        let mut sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| CoreError::Storage("session store poisoned".into()))?;
+        let stored = sessions
+            .get_mut(&record.sid)
+            .ok_or_else(|| CoreError::Storage("session vanished during create".into()))?;
+        stored.engine_token = engine_token;
+        Ok(stored.clone())
     }
 
     async fn get(&self, sid: &str, now: i64) -> Result<Option<SessionRecord>> {
@@ -365,6 +402,56 @@ mod tests {
         assert_eq!(first.len(), 32);
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn engine_tokens_round_trip_and_never_print_their_value() {
+        let token = crate::EngineToken {
+            value: "header.payload.signature".into(),
+            expires_at: 2_000,
+        };
+        let record = SessionRecord::new(
+            "sid".into(),
+            "alice".into(),
+            vec![Role::Editor],
+            vec![],
+            1_000,
+            None,
+        );
+        let mut record = record;
+        record.engine_token = Some(token.clone());
+        let encoded = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            encoded["engine_token"]["expires_at"],
+            serde_json::json!(2_000)
+        );
+        let decoded: SessionRecord = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.engine_token, Some(token.clone()));
+        assert!(!format!("{token:?}").contains("signature"));
+        assert!(!format!(
+            "{:?}",
+            crate::EngineIdentity {
+                subject: "alice".into(),
+                token: Some(token.clone()),
+            }
+        )
+        .contains("signature"));
+        assert_eq!(
+            crate::EngineIdentity {
+                subject: "alice".into(),
+                token: Some(token.clone()),
+            }
+            .valid_token(1_999),
+            Some("header.payload.signature")
+        );
+        assert_eq!(
+            crate::EngineIdentity {
+                subject: "alice".into(),
+                token: Some(token),
+            }
+            .valid_token(2_000),
+            None
+        );
     }
 
     #[test]

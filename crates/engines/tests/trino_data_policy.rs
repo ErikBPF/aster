@@ -1,4 +1,4 @@
-use aster_core::{CoreError, QueryEngine, QueryRequest, TrinoDelegationConfig};
+use aster_core::{CoreError, EngineIdentity, QueryEngine, QueryRequest, TrinoDelegationConfig};
 use aster_engines::TrinoEngine;
 
 // The disposable Compose runner supplies these paths and selects this ignored
@@ -16,6 +16,7 @@ async fn verified_subject_reaches_trino_table_policy() {
         TrinoDelegationConfig {
             token_file,
             ca_file,
+            passthrough: false,
         },
     )
     .expect("configured fixture delegation");
@@ -26,7 +27,7 @@ async fn verified_subject_reaches_trino_table_policy() {
         max_rows: Some(10),
     };
     let alice = engine
-        .execute_as_verified(query.clone(), "alice")
+        .execute_as_verified(query.clone(), &EngineIdentity::subject("alice"))
         .await
         .expect("verified Alice reads independently seeded Iceberg rows");
     assert_eq!(
@@ -36,7 +37,9 @@ async fn verified_subject_reaches_trino_table_policy() {
             vec![serde_json::json!(2), serde_json::json!("beta")]
         ]
     );
-    let bob = engine.execute_as_verified(query, "bob").await;
+    let bob = engine
+        .execute_as_verified(query, &EngineIdentity::subject("bob"))
+        .await;
     assert!(
         matches!(bob, Err(CoreError::Query(message)) if message.contains("Access Denied")),
         "Bob must reach Trino and be denied by its table policy"
@@ -48,6 +51,7 @@ async fn verified_subject_reaches_trino_table_policy() {
         TrinoDelegationConfig {
             token_file: std::env::var("V3B1B_TRINO_EXPIRED_TOKEN_FILE").unwrap(),
             ca_file: std::env::var("V3B1B_TRINO_CA_FILE").unwrap(),
+            passthrough: false,
         },
     )
     .unwrap();
@@ -58,7 +62,9 @@ async fn verified_subject_reaches_trino_table_policy() {
         max_rows: Some(1),
     };
     assert!(matches!(
-        expired.execute_as_verified(control.clone(), "alice").await,
+        expired
+            .execute_as_verified(control.clone(), &EngineIdentity::subject("alice"))
+            .await,
         Err(CoreError::Unauthorized(_))
     ));
     let missing = TrinoEngine::new_authenticated(
@@ -71,11 +77,14 @@ async fn verified_subject_reaches_trino_table_policy() {
                 std::env::var("V3B1B_TRINO_TOKEN_FILE").unwrap()
             ),
             ca_file: std::env::var("V3B1B_TRINO_CA_FILE").unwrap(),
+            passthrough: false,
         },
     )
     .unwrap();
     assert!(matches!(
-        missing.execute_as_verified(control.clone(), "alice").await,
+        missing
+            .execute_as_verified(control.clone(), &EngineIdentity::subject("alice"))
+            .await,
         Err(CoreError::Unauthorized(_))
     ));
     let wrong_ca = TrinoEngine::new_authenticated(
@@ -85,11 +94,14 @@ async fn verified_subject_reaches_trino_table_policy() {
         TrinoDelegationConfig {
             token_file: std::env::var("V3B1B_TRINO_TOKEN_FILE").unwrap(),
             ca_file: std::env::var("V3B1B_TRINO_WRONG_CA_FILE").unwrap(),
+            passthrough: false,
         },
     )
     .unwrap();
     assert!(matches!(
-        wrong_ca.execute_as_verified(control, "alice").await,
+        wrong_ca
+            .execute_as_verified(control, &EngineIdentity::subject("alice"))
+            .await,
         Err(CoreError::Engine(_))
     ));
     let redirect = TrinoEngine::new_authenticated(
@@ -99,6 +111,7 @@ async fn verified_subject_reaches_trino_table_policy() {
         TrinoDelegationConfig {
             token_file: std::env::var("V3B1B_TRINO_TOKEN_FILE").unwrap(),
             ca_file: std::env::var("V3B1B_TRINO_CA_FILE").unwrap(),
+            passthrough: false,
         },
     )
     .unwrap();
@@ -111,7 +124,7 @@ async fn verified_subject_reaches_trino_table_policy() {
                     schema: None,
                     max_rows: Some(1),
                 },
-                "alice"
+                &EngineIdentity::subject("alice")
             )
             .await,
         Err(CoreError::Engine(_))

@@ -1,0 +1,48 @@
+# Single-node StarRocks for the disposable development stack. The all-in-one
+# image starts one FE and one BE in the same pod, so a cell can run without a
+# separate cluster. It is dev-only: the root account has no password and the FE
+# is reachable only inside the cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: starrocks
+  namespace: starrocks
+  labels: {app: starrocks}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: starrocks}}
+  template:
+    metadata:
+      labels: {app: starrocks}
+    spec:
+      containers:
+        - name: starrocks
+          image: docker.io/starrocks/allin1-ubuntu:4.1.8@sha256:9e529a11d3cfa878cf95b025376bb7cce06db56a9e3854537a33a52c7af568a4
+          ports:
+            - {name: fe-http, containerPort: 8030}
+            - {name: mysql, containerPort: 9030}
+            - {name: be-http, containerPort: 8040}
+          resources:
+            requests: {cpu: "2", memory: 6Gi}
+            limits: {cpu: "4", memory: 10Gi}
+          readinessProbe:
+            httpGet: {path: /api/health, port: 8030}
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet: {path: /api/health, port: 8030}
+            initialDelaySeconds: 90
+            periodSeconds: 20
+            failureThreshold: 6
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: starrocks-fe
+  namespace: starrocks
+spec:
+  selector: {app: starrocks}
+  ports:
+    - {name: http, port: 8030, targetPort: 8030}
+    - {name: mysql, port: 9030, targetPort: 9030}

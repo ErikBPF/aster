@@ -1,0 +1,191 @@
+# Disposable Authentik for the simulation stack. Dev-only credentials are in
+# the Secret below; the issuer is reached through a host port-forward on
+# 19000. No TLS: the browser and the in-cluster clients use the same http URL.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: authentik-env
+  namespace: authentik
+type: Opaque
+stringData:
+  AUTHENTIK_SECRET_KEY: "sim-authentik-secret-key-0123456789abcdef"
+  AUTHENTIK_DB_PASSWORD: "sim-authentik-db"
+  AUTHENTIK_BOOTSTRAP_PASSWORD: "sim-akadmin-password"
+  AUTHENTIK_BOOTSTRAP_TOKEN: "sim-authentik-bootstrap-token"
+  ASTER_OIDC_CLIENT_SECRET: "sim-aster-oidc-secret"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: authentik-postgres
+  namespace: authentik
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authentik-postgres
+  namespace: authentik
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: authentik-postgres}}
+  template:
+    metadata:
+      labels: {app: authentik-postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: docker.io/library/postgres:16-alpine
+          env:
+            - {name: POSTGRES_DB, value: authentik}
+            - {name: POSTGRES_USER, value: authentik}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: authentik-env, key: AUTHENTIK_DB_PASSWORD}}
+          ports: [{containerPort: 5432}]
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "authentik"]}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: authentik-postgres}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: authentik-postgres
+  namespace: authentik
+spec:
+  selector: {app: authentik-postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authentik-redis
+  namespace: authentik
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: authentik-redis}}
+  template:
+    metadata:
+      labels: {app: authentik-redis}
+    spec:
+      containers:
+        - name: redis
+          image: docker.io/library/redis:7-alpine
+          ports: [{containerPort: 6379}]
+          readinessProbe:
+            exec: {command: ["redis-cli", "ping"]}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 200m, memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: authentik-redis
+  namespace: authentik
+spec:
+  selector: {app: authentik-redis}
+  ports: [{port: 6379, targetPort: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authentik-server
+  namespace: authentik
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: authentik-server}}
+  template:
+    metadata:
+      labels: {app: authentik-server}
+    spec:
+      containers:
+        - name: server
+          image: ghcr.io/goauthentik/server:2026.5.6@sha256:5a77d345a63452cda3762c573070e50a9e4be7f500fb1d82de18d95f705a898c
+          args: ["server"]
+          envFrom:
+            - secretRef: {name: authentik-env}
+          env:
+            - {name: AUTHENTIK_REDIS__HOST, value: authentik-redis}
+            - {name: AUTHENTIK_POSTGRESQL__HOST, value: authentik-postgres}
+            - {name: AUTHENTIK_POSTGRESQL__USER, value: authentik}
+            - {name: AUTHENTIK_POSTGRESQL__NAME, value: authentik}
+            - name: AUTHENTIK_POSTGRESQL__PASSWORD
+              valueFrom: {secretKeyRef: {name: authentik-env, key: AUTHENTIK_DB_PASSWORD}}
+            - {name: AUTHENTIK_BOOTSTRAP_EMAIL, value: alice@example.invalid}
+            - {name: AUTHENTIK_ERROR_REPORTING__ENABLED, value: "false"}
+            - {name: AUTHENTIK_DISABLE_UPDATE_CHECK, value: "true"}
+            - {name: AUTHENTIK_LOG_LEVEL, value: info}
+            - {name: AUTHENTIK_HOST, value: "http://127-0-0-1.sslip.io:19000"}
+            - {name: AUTHENTIK_HOST_BROWSER, value: "http://127-0-0-1.sslip.io:19000"}
+          ports:
+            - {name: http, containerPort: 9000}
+            - {name: https, containerPort: 9443}
+          readinessProbe:
+            httpGet: {path: /-/health/ready/, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: authentik-server
+  namespace: authentik
+spec:
+  selector: {app: authentik-server}
+  clusterIP: 10.106.53.228
+  ports:
+    - {name: http, port: 9000, targetPort: 9000}
+    - {name: issuer, port: 19000, targetPort: 9000}
+    - {name: https, port: 9443, targetPort: 9443}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authentik-worker
+  namespace: authentik
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: authentik-worker}}
+  template:
+    metadata:
+      labels: {app: authentik-worker}
+    spec:
+      containers:
+        - name: worker
+          image: ghcr.io/goauthentik/server:2026.5.6@sha256:5a77d345a63452cda3762c573070e50a9e4be7f500fb1d82de18d95f705a898c
+          args: ["worker"]
+          envFrom:
+            - secretRef: {name: authentik-env}
+          env:
+            - {name: AUTHENTIK_REDIS__HOST, value: authentik-redis}
+            - {name: AUTHENTIK_POSTGRESQL__HOST, value: authentik-postgres}
+            - {name: AUTHENTIK_POSTGRESQL__USER, value: authentik}
+            - {name: AUTHENTIK_POSTGRESQL__NAME, value: authentik}
+            - name: AUTHENTIK_POSTGRESQL__PASSWORD
+              valueFrom: {secretKeyRef: {name: authentik-env, key: AUTHENTIK_DB_PASSWORD}}
+            - {name: AUTHENTIK_ERROR_REPORTING__ENABLED, value: "false"}
+            - {name: AUTHENTIK_DISABLE_UPDATE_CHECK, value: "true"}
+            - {name: AUTHENTIK_LOG_LEVEL, value: info}
+            - {name: AUTHENTIK_HOST, value: "http://127-0-0-1.sslip.io:19000"}
+            - {name: AUTHENTIK_HOST_BROWSER, value: "http://127-0-0-1.sslip.io:19000"}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}

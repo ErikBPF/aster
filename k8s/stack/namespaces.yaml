@@ -29,3 +29,8 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: polaris
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: starrocks

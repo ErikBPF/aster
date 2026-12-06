@@ -1,0 +1,39 @@
+# Creates the StarRocks JWT security integration and the Polaris Iceberg
+# catalog. Each statement is retried independently because StarRocks keeps its
+# metadata in an emptyDir; a restart empties it. The public role USAGE grant is
+# what lets an ephemeral JWT user switch to the catalog. Data access is
+# delegated to Polaris by allowall.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: starrocks-catalog-init
+  namespace: starrocks
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: starrocks-catalog-init}}
+  template:
+    metadata:
+      labels: {app: starrocks-catalog-init}
+    spec:
+      containers:
+        - name: init
+          image: docker.io/starrocks/allin1-ubuntu:4.2.0@sha256:2c7afcae44e549b9e79655984f39fef23107645dc18ed2b81636eeb0a5027984
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              until /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'SELECT 1' >/dev/null 2>&1; do
+                echo "waiting for starrocks mysql..."
+                sleep 5
+              done
+              while :; do
+                /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'CREATE SECURITY INTEGRATION aster_jwt PROPERTIES ("type"="authentication_jwt","jwks_url"="http://127-0-0-1.sslip.io:19000/application/o/aster/jwks/","principal_field"="preferred_username","required_issuer"="http://127-0-0-1.sslip.io:19000/application/o/aster/","required_audience"="aster")' >/dev/null 2>&1 || true
+                /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'CREATE EXTERNAL CATALOG IF NOT EXISTS polaris PROPERTIES ("type"="iceberg","iceberg.catalog.type"="rest","iceberg.catalog.uri"="http://polaris.polaris.svc.cluster.local:8181/api/catalog","iceberg.catalog.warehouse"="quickstart_catalog","iceberg.catalog.security"="oauth2","iceberg.catalog.oauth2.credential"="root:s3cr3t","iceberg.catalog.oauth2.server-uri"="http://polaris.polaris.svc.cluster.local:8181/api/catalog/v1/oauth/tokens","iceberg.catalog.oauth2.scope"="PRINCIPAL_ROLE:ALL","iceberg.catalog.vended-credentials-enabled"="false","iceberg.catalog.http-headers.Polaris-Realm"="POLARIS","catalog.access.control"="allowall","aws.s3.endpoint"="http://rustfs.polaris.svc.cluster.local:9000","aws.s3.access_key"="rustfsadmin","aws.s3.secret_key"="rustfsadmin","aws.s3.enable_path_style_access"="true","aws.s3.region"="us-west-2")' >/dev/null 2>&1 || true
+                /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'ALTER CATALOG polaris SET ("iceberg.catalog.security"="jwt")' >/dev/null 2>&1 || true
+                /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'GRANT USAGE ON CATALOG polaris TO ROLE public' >/dev/null 2>&1 || true
+                echo "starrocks catalog ensured"
+                sleep 30
+              done
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}

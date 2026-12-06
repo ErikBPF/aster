@@ -7,7 +7,7 @@
 
 use async_trait::async_trait;
 
-use crate::{Result, Role};
+use crate::{EngineToken, Result, Role};
 
 /// Values the browser must carry through the identity provider and back. They
 /// wait in the shared handshake store, keyed by the state parameter, so any
@@ -75,4 +75,15 @@ pub trait IdentityProvider: Send + Sync {
 
     /// Exchange the authorization code and verify the identity it proves.
     async fn complete(&self, code: &str, verifier: &str, nonce: &str) -> Result<Identity>;
+
+    /// Same exchange, plus the provider access token a backend may validate
+    /// directly. Providers that do not issue a usable token keep the default.
+    async fn complete_with_credential(
+        &self,
+        code: &str,
+        verifier: &str,
+        nonce: &str,
+    ) -> Result<(Identity, Option<EngineToken>)> {
+        Ok((self.complete(code, verifier, nonce).await?, None))
+    }
 }

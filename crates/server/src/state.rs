@@ -6,8 +6,8 @@
 //! and last-opened working state expire; notebook helper choices persist.
 
 use aster_core::{
-    new_sid, CoreError, HandshakeStore, Identity, Result, Role, SessionRecord, SessionRegistry,
-    UserState, WorkingState,
+    new_sid, CoreError, EngineToken, HandshakeStore, Identity, Result, Role, SessionRecord,
+    SessionRegistry, UserState, WorkingState,
 };
 use redis::aio::MultiplexedConnection;
 use redis::AsyncCommands;
@@ -150,6 +150,27 @@ impl SessionRegistry for ValkeySessions {
         );
         record.user_uuid = identity.user_uuid.clone();
         record.verified = true;
+        self.persist(record).await
+    }
+
+    async fn create_verified_with_token(
+        &self,
+        identity: &Identity,
+        engine_token: Option<EngineToken>,
+        user_agent: Option<String>,
+        now: i64,
+    ) -> Result<SessionRecord> {
+        let mut record = SessionRecord::new(
+            new_sid()?,
+            identity.subject.clone(),
+            identity.roles.clone(),
+            identity.groups.clone(),
+            now,
+            user_agent,
+        );
+        record.user_uuid = identity.user_uuid.clone();
+        record.verified = true;
+        record.engine_token = engine_token;
         self.persist(record).await
     }
 
@@ -349,14 +370,19 @@ mod tests {
         let (two, two_handshakes, two_user) =
             connect(&url, 3600, 300, 3600).await.expect("container two");
 
+        let token = aster_core::EngineToken {
+            value: "header.payload.signature".into(),
+            expires_at: 1_800,
+        };
         let record = one
-            .create_verified(
+            .create_verified_with_token(
                 &Identity {
                     subject: "alice".into(),
                     roles: vec![Role::Editor],
                     groups: vec!["/org/analysts".into()],
                     user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
                 },
+                Some(token.clone()),
                 Some("test".into()),
                 1_000,
             )
@@ -370,6 +396,7 @@ mod tests {
         assert_eq!(seen.subject, "alice");
         assert_eq!(seen.roles, vec![Role::Editor]);
         assert_eq!(seen.groups, vec!["/org/analysts"]);
+        assert_eq!(seen.engine_token, Some(token));
         assert!(
             seen.verified,
             "verified OIDC provenance survives Valkey lookup"

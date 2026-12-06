@@ -525,6 +525,9 @@ impl api::Aster for AsterApi {
         ctx: RequestContext,
         request: ServiceRequest<'_, api::RunWorkspaceCellRequest>,
     ) -> ServiceResult<api::QueryResult> {
+        let (_, _, engine_token) = crate::principal_with_session(&self.state, ctx.headers())
+            .await
+            .map_err(|_| ConnectError::unauthenticated("sign in required"))?;
         let principal = workspace_caller(&self.state, &ctx, aster_core::Action::RunQuery).await?;
         let request = request.to_owned_message();
         let draft = self
@@ -585,9 +588,10 @@ impl api::Aster for AsterApi {
             cell: None,
         };
         // This admitted cell does not enter the legacy notebook/result-cache namespace.
-        let result = crate::execute_query(&self.state, &principal, true, &body)
-            .await
-            .map_err(connect_error)?;
+        let result =
+            crate::execute_query(&self.state, &principal, true, engine_token.as_ref(), &body)
+                .await
+                .map_err(connect_error)?;
         Ok(query_message(result)?.into())
     }
 
@@ -2225,9 +2229,10 @@ impl api::Aster for AsterApi {
         ctx: RequestContext,
         request: ServiceRequest<'_, api::RunQueryRequest>,
     ) -> ServiceResult<api::QueryResult> {
-        let (caller, verified_session) = crate::principal_with_session(&self.state, ctx.headers())
-            .await
-            .map_err(|_| ConnectError::unauthenticated("sign in required"))?;
+        let (caller, verified_session, engine_token) =
+            crate::principal_with_session(&self.state, ctx.headers())
+                .await
+                .map_err(|_| ConnectError::unauthenticated("sign in required"))?;
         let requested = request.to_owned_message();
         let body = crate::QueryBody {
             sql: requested.sql.clone(),
@@ -2239,9 +2244,15 @@ impl api::Aster for AsterApi {
             notebook: requested.notebook.clone(),
             cell: requested.cell.clone(),
         };
-        let result = crate::execute_query(&self.state, &caller, verified_session, &body)
-            .await
-            .map_err(connect_error)?;
+        let result = crate::execute_query(
+            &self.state,
+            &caller,
+            verified_session,
+            engine_token.as_ref(),
+            &body,
+        )
+        .await
+        .map_err(connect_error)?;
 
         let result = query_message(result)?;
         if let (Some(notebook), Some(cell)) = (&requested.notebook, &requested.cell) {

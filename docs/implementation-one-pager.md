@@ -21,13 +21,13 @@ Six crates in one workspace (`crates/core`, `engines`, `catalogs`, `server`, `co
 | Area | What it does |
 |---|---|
 | `aster-core` | domain only, no IO: engine/catalog/notebook/store traits, RBAC and grants, audit, session and handshake ports, working state, LLM config, data contracts, `Health` |
-| `aster-engines` / `aster-catalogs` | `TrinoEngine` and `PolarisCatalog` against the real APIs; Spark/StarRocks/Nessie/Unity rejected at config parse rather than stubbed into silence |
+| `aster-engines` / `aster-catalogs` | `TrinoEngine`, `StarRocksEngine` (FE HTTP SQL API) and `PolarisCatalog` against the real APIs; Spark remains a separate protected seam; Nessie/Unity rejected at config parse rather than stubbed into silence |
 | `aster-server` | axum: OIDC login, notebook editor, catalog browse, contracts, LLM proxy, session/working-state routes, `/api/*` JSON plus the Connect/gRPC surface |
 | `aster-controller` | one reconcile loop: migrations, engine/catalog health into Postgres, audit retention |
 | `aster-tui` | ratatui client over the same JSON API, resumes where the subject left off |
 | State | Valkey (`redis` 1.7): sessions, single-use OIDC handshakes, per-subject working state; in-memory adapters for dev and tests |
 | Surface | `/healthz`, `/api/{engines,catalogs,query,audit,notebooks,llm,ai,contracts,state}` and `aster.v1.Aster/*` over Connect JSON, gRPC and gRPC-Web from one registration |
-| Config | env-only, no `.env` file: `ASTER_BIND`, `DATABASE_URL`, `ASTER_STATE_URL`, `ASTER_SECRET_STORE`/`ASTER_METADATA_STORE`/`ASTER_STATE_STORE`/`ASTER_NOTEBOOK_STORE` (provider names; see `docs/provider-matrix.md`), `ASTER_ENGINES=id;kind;endpoint[;routing_group[;token_file;ca_file]]` (last two fields only for protected HTTPS Trino), `ASTER_CATALOGS=id;kind;endpoint[;catalog]`, `ASTER_GRANTS`, `ASTER_NOTEBOOK_DIR`/`_BRANCH`, `ASTER_CONTRACTS_DIR`, `ASTER_OIDC_*`, `ASTER_*_TTL_SECONDS`, `ASTER_RECONCILE_SECONDS`, `ASTER_AUDIT_RETENTION_DAYS`, TUI `ASTER_SERVER`/`ASTER_SUBJECT`/`ASTER_ROLES` |
+| Config | env-only, no `.env` file: `ASTER_BIND`, `DATABASE_URL`, `ASTER_STATE_URL`, `ASTER_SECRET_STORE`/`ASTER_METADATA_STORE`/`ASTER_STATE_STORE`/`ASTER_NOTEBOOK_STORE` (provider names; see `docs/provider-matrix.md`), `ASTER_ENGINES=id;kind;endpoint[;routing_group[;token_file;ca_file[;passthrough]]]` (last fields only for protected HTTPS Trino; a StarRocks entry may instead use `id;kind;endpoint;routing_group;user:password`), `ASTER_CATALOGS=id;kind;endpoint[;catalog]`, `ASTER_GRANTS`, `ASTER_NOTEBOOK_DIR`/`_BRANCH`, `ASTER_CONTRACTS_DIR`, `ASTER_OIDC_*`, `ASTER_*_TTL_SECONDS`, `ASTER_RECONCILE_SECONDS`, `ASTER_AUDIT_RETENTION_DAYS`, TUI `ASTER_SERVER`/`ASTER_SUBJECT`/`ASTER_ROLES` |
 
 Notebook format is deliberate: a text `.aster` file (`# aster notebook v1`, `# title:`, `-- cell <id> [engine=]`) that diffs in git. Save is `git add` + `git commit` on a per-session branch and returns the revision hash.
 

@@ -382,6 +382,7 @@ impl Contract {
                 endpoint: "http://engine.invalid".into(),
                 routing_group: None,
                 delegation: None,
+                credential: None,
             }]
             .into_iter()
             .chain(self.extra_engine.iter().map(|extra| EngineConfig {
@@ -390,6 +391,7 @@ impl Contract {
                 endpoint: "http://engine.invalid".into(),
                 routing_group: None,
                 delegation: None,
+                credential: None,
             }))
             .collect(),
             catalogs: vec![CatalogConfig {
