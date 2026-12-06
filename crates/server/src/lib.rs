@@ -1411,9 +1411,7 @@ pub(crate) async fn principal_with_session(
             Ok(Some(record)) => {
                 let verified_session = record.verified;
                 let engine_token = if record.verified {
-                    record
-                        .engine_token
-                        .filter(|token| token.expires_at > now())
+                    record.engine_token.filter(|token| token.expires_at > now())
                 } else {
                     None
                 };

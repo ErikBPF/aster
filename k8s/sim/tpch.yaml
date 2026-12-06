@@ -32,6 +32,9 @@ spec:
               # Every statement is IF NOT EXISTS, so a steady state is a no-op.
               while :; do
                 until curl -sf "$TRINO/v1/info" >/dev/null 2>&1; do
+                  # The catalog is in memory: a Trino or Polaris restart needs a
+                  # reseed, so stop advertising the previous readiness proof.
+                  rm -f /tmp/tpch-done
                   echo "waiting for trino..."
                   sleep 5
                 done

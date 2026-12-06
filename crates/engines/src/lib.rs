@@ -722,7 +722,9 @@ impl StarRocksEngine {
             // StarRocks reports analyzer/planner failures as HTTP 500 or 400
             // with a JSON `status=FAILED` body. Surface the SQL wording instead
             // of the generic 502 path; an oversized body stays generic.
-            let body = read_starrocks_error_body(response).await.unwrap_or_default();
+            let body = read_starrocks_error_body(response)
+                .await
+                .unwrap_or_default();
             return Err(starrocks_http_error(status.as_u16(), &body));
         }
         let max_rows = request.max_rows.unwrap_or(1000);
@@ -801,6 +803,49 @@ async fn read_starrocks_error_body(response: reqwest::Response) -> Option<String
     String::from_utf8(body).ok()
 }
 
+/// Chunk-fed newline scanner. It never rescans the buffered suffix: an
+/// incomplete row may span many chunks, and each byte is examined once.
+#[derive(Default)]
+struct StarrocksLines {
+    pending: Vec<u8>,
+    scan_from: usize,
+}
+
+impl StarrocksLines {
+    fn push(&mut self, chunk: &[u8], mut apply: impl FnMut(&str) -> Result<()>) -> Result<()> {
+        self.pending.extend_from_slice(chunk);
+        let mut consumed = 0usize;
+        let mut search_from = self.scan_from;
+        while let Some(relative) = self.pending[search_from..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+        {
+            let end = search_from + relative;
+            let line = String::from_utf8_lossy(&self.pending[consumed..end]);
+            apply(line.trim())?;
+            consumed = end + 1;
+            search_from = consumed;
+        }
+        if consumed > 0 {
+            self.pending.drain(..consumed);
+        }
+        // The failed search examined the whole buffered suffix, so the next
+        // chunk resumes there instead of rescanning the incomplete row.
+        self.scan_from = self.pending.len();
+        Ok(())
+    }
+
+    fn finish(&mut self, mut apply: impl FnMut(&str) -> Result<()>) -> Result<()> {
+        if !self.pending.is_empty() {
+            let line = String::from_utf8_lossy(&self.pending);
+            apply(line.trim())?;
+            self.pending.clear();
+            self.scan_from = 0;
+        }
+        Ok(())
+    }
+}
+
 async fn read_starrocks_ndjson(
     response: reqwest::Response,
     max_rows: usize,
@@ -808,8 +853,7 @@ async fn read_starrocks_ndjson(
     use futures::StreamExt;
 
     let mut stream = response.bytes_stream();
-    let mut pending: Vec<u8> = Vec::new();
-    let mut scan_from = 0usize;
+    let mut lines = StarrocksLines::default();
     let mut columns: Vec<Column> = Vec::new();
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut truncated = false;
@@ -822,38 +866,23 @@ async fn read_starrocks_ndjson(
             truncated = true;
             break;
         }
-        pending.extend_from_slice(&chunk);
-        let mut consumed = 0usize;
-        let mut search_from = scan_from;
-        while let Some(relative) = pending[search_from..].iter().position(|byte| *byte == b'\n') {
-            let end = search_from + relative;
-            let line = String::from_utf8_lossy(&pending[consumed..end]);
-            let line = line.trim();
-            if !line.is_empty() {
-                apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)?;
+        lines.push(&chunk, |line| {
+            if line.is_empty() || truncated {
+                return Ok(());
             }
-            consumed = end + 1;
-            search_from = consumed;
-            if truncated {
-                break;
-            }
-        }
-        // Keep the offset of the first byte not yet examined, so an incomplete
-        // row that spans many chunks is scanned once, not once per chunk.
-        if consumed > 0 {
-            pending.drain(..consumed);
-        }
-        scan_from = search_from - consumed;
+            apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)
+        })?;
         if truncated {
             break;
         }
     }
-    if !truncated && !pending.is_empty() {
-        let line = String::from_utf8_lossy(&pending);
-        let line = line.trim();
-        if !line.is_empty() {
-            apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)?;
-        }
+    if !truncated {
+        lines.finish(|line| {
+            if line.is_empty() {
+                return Ok(());
+            }
+            apply_starrocks_line(line, &mut columns, &mut rows, max_rows, &mut truncated)
+        })?;
     }
     // Dropping the stream closes the connection, which cancels the query.
     Ok(QueryResult {
@@ -1322,6 +1351,28 @@ mod tests {
         ));
         let transport = starrocks_http_error(500, "<html>proxy failure</html>");
         assert!(matches!(transport, CoreError::Engine(_)));
+    }
+
+    #[test]
+    fn starrocks_lines_scan_a_split_row_once() {
+        let mut scanner = StarrocksLines::default();
+        let mut seen = Vec::new();
+        scanner
+            .push(br#"{"data":["al"#, |line| {
+                seen.push(line.to_string());
+                Ok(())
+            })
+            .unwrap();
+        // The buffered suffix was examined once and must not be rescanned.
+        assert_eq!(scanner.scan_from, scanner.pending.len());
+        scanner
+            .push(b"pha\"]}\n", |line| {
+                seen.push(line.to_string());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(seen, vec![r#"{"data":["alpha"]}"#]);
+        assert_eq!(scanner.scan_from, 0);
     }
 
     #[test]

@@ -218,7 +218,9 @@ spec:
                       -d grant_type=client_credentials -d scope=PRINCIPAL_ROLE:ALL \
                       http://polaris:8181/api/catalog/v1/oauth/tokens 2>/dev/null \
                       | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
-                  [ -n "$token" ] || { echo "waiting for polaris..."; sleep 3; }
+                  # A restart can erase the in-memory realm, so drop the old
+                  # readiness proof before retrying the token endpoint.
+                  [ -n "$token" ] || { rm -f /tmp/polaris-setup-done; echo "waiting for polaris..."; sleep 3; }
                 done
 
                 ok=1
