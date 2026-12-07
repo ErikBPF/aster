@@ -77,6 +77,10 @@
             },
             "storageClassName": {
               "type": "string"
+            },
+            "subPath": {
+              "type": "string",
+              "description": "Optional subdirectory of the claim to mount; empty mounts the claim root."
             }
           }
         }

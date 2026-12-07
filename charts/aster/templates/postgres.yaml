@@ -45,31 +45,10 @@ spec:
         app.kubernetes.io/name: aster-postgres
         app.kubernetes.io/instance: {{ .Release.Name }}
     spec:
-      initContainers:
-        # A pre-alpha chart mounted the claim at its root. Refuse to initialise a
-        # new cluster beside that data; the operator must move it into pgdata.
-        - name: check-legacy-data
-          image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
-          command: ["/bin/sh", "-c"]
-          args:
-            - |
-              if [ -f /legacy/PG_VERSION ] && [ ! -f /legacy/pgdata/PG_VERSION ]; then
-                echo "PostgreSQL data exists at the volume root from a pre-alpha install." >&2
-                echo "Move it into pgdata/ before upgrading; refusing to initialise an empty cluster." >&2
-                exit 1
-              fi
-          volumeMounts:
-            - name: data-root
-              mountPath: /legacy
-          resources:
-            requests: {cpu: 10m, memory: 16Mi}
-            limits: {cpu: 100m, memory: 64Mi}
       containers:
         - name: postgres
           image: "{{ .Values.postgres.image.repository }}:{{ .Values.postgres.image.tag }}"
           env:
-            - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
             - name: POSTGRES_DB
               value: {{ .Values.database.name | quote }}
             - name: POSTGRES_USER
@@ -84,7 +63,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
-              subPath: pgdata
+              {{- with .Values.postgres.persistence.subPath }}
+              subPath: {{ . }}
+              {{- end }}
           readinessProbe:
             exec:
               command: ["pg_isready", "-U", {{ .Values.database.user | quote }}]
@@ -92,13 +73,6 @@ spec:
             periodSeconds: 5
           resources: {{ toYaml .Values.postgres.resources | nindent 12 }}
       volumes:
-        - name: data-root
-          {{- if .Values.postgres.persistence.enabled }}
-          persistentVolumeClaim:
-            claimName: {{ .Release.Name }}-postgres
-          {{- else }}
-          emptyDir: {}
-          {{- end }}
         - name: data
           {{- if .Values.postgres.persistence.enabled }}
           persistentVolumeClaim:

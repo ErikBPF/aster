@@ -28,6 +28,9 @@ postgres:
     size: 1Gi
     # Empty uses the cluster's default StorageClass.
     storageClassName: ""
+    # Empty mounts the claim root (pre-alpha layout). Set a subdirectory when the
+    # CSI volume adds lost+found; move existing data into it before upgrading.
+    subPath: ""
   resources:
     requests:
       cpu: 50m

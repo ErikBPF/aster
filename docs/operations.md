@@ -74,14 +74,18 @@ against it. Dedicated chat PostgreSQL needs its own dump and restore. For the
 Helm chart:
 
 ```sh
+set -euo pipefail
 kubectl -n aster exec deployment/aster-postgres -- \
   pg_dump -U aster -d aster -Fc > metadata.dump
-pg_restore -l metadata.dump >/dev/null   # a truncated dump fails here
+test -s metadata.dump
+# Restore the full archive into an empty scratch database; a table-of-contents
+# listing does not prove the data payload is complete.
+pg_restore --exit-on-error --no-owner -d aster_restore_check metadata.dump
 ```
 
 The chart-generated Secret is deleted with the release, so record the
 `postgres_password` (or use `secrets.existingSecret`) before a reinstall.
-Require that `pg_restore -l` and the notebook archive pass before running
+Require that the scratch restore and the notebook archive pass before running
 `helm uninstall`; a failed `kubectl exec` can leave an empty or partial dump.
 
 ## Upgrade and rollback

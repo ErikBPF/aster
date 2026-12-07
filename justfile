@@ -299,6 +299,7 @@ chart-lint:
     helm template aster "$chart" --set postgres.enabled=false \
       --set database.host=db.example.invalid --set secrets.existingSecret=aster-database | kubeconform
     helm template aster "$chart" --set secrets.existingSecret=aster-existing | kubeconform
+    helm template aster "$chart" --set postgres.persistence.subPath=pgdata | kubeconform
     expect_fail "server.replicas > 1 is unsupported" --set server.replicas=2
     expect_fail "external database requires database.host and secrets.existingSecret" --set postgres.enabled=false
     expect_fail "valkey auth requires an existing state secret" --set valkey.auth.enabled=true

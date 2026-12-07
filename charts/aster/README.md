@@ -134,7 +134,8 @@ Secret, and asserts the unsupported combinations fail.
 - The NetworkPolicy selects server pods only; PostgreSQL and Valkey keep their
   upstream defaults.
 - PostgreSQL runs the upstream entrypoint and is not hardened for a
-  `restricted` Pod Security namespace. Its data lives under `pgdata/`; a
-  pre-alpha install with data at the volume root is refused, not migrated.
+  `restricted` Pod Security namespace. Its data lives at the claim root by
+  default; set `postgres.persistence.subPath` for a CSI volume with
+  `lost+found`, and move existing data into that subdirectory before upgrading.
 - No published image or signed chart; build the image from the tag and package
   the chart with `just chart-package`.
