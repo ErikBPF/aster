@@ -64,7 +64,7 @@ spec:
             - name: data
               mountPath: /var/lib/postgresql/data
               {{- with .Values.postgres.persistence.subPath }}
-              subPath: {{ . }}
+              subPath: {{ . | quote }}
               {{- end }}
           readinessProbe:
             exec:
