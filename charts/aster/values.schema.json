@@ -2,60 +2,123 @@
   "$schema": "https://json-schema.org/draft-07/schema#",
   "title": "aster chart values",
   "type": "object",
-  "required": ["image", "engines", "catalogs"],
+  "required": [
+    "image",
+    "engines",
+    "catalogs"
+  ],
   "additionalProperties": true,
   "properties": {
     "image": {
       "type": "object",
-      "required": ["repository", "tag"],
+      "required": [
+        "repository",
+        "tag"
+      ],
       "properties": {
         "repository": {
           "type": "string",
           "minLength": 1,
           "description": "Any image repository, local or remote. No registry is assumed."
         },
-        "tag": { "type": "string", "minLength": 1 },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        },
         "digest": {
           "type": "string",
           "description": "Optional immutable image digest; empty renders the tag alone.",
           "anyOf": [
-            { "const": "" },
-            { "pattern": "^sha256:[0-9a-f]{64}$" }
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
           ]
         },
-        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+        "pullPolicy": {
+          "type": "string",
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
       }
     },
     "postgres": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" },
+        "enabled": {
+          "type": "boolean"
+        },
         "image": {
           "type": "object",
           "properties": {
-            "repository": { "type": "string", "minLength": 1 },
-            "tag": { "type": "string", "minLength": 1 }
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         },
-    "persistence": {
+        "persistence": {
           "type": "object",
           "properties": {
-            "enabled": { "type": "boolean" },
-            "size": { "type": "string" },
-            "storageClassName": { "type": "string" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "size": {
+              "type": "string"
+            },
+            "storageClassName": {
+              "type": "string"
+            },
+            "subPath": {
+              "type": "string",
+              "description": "Optional subdirectory of the claim to mount; empty mounts the claim root."
+            }
           }
         }
       }
     },
     "database": {
       "type": "object",
-      "required": ["port", "name", "user"],
+      "required": [
+        "port",
+        "name",
+        "user"
+      ],
       "properties": {
-        "host": { "type": "string" },
-        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "name": { "type": "string", "minLength": 1 },
-        "user": { "type": "string", "minLength": 1 },
-        "sslMode": { "type": "string" }
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "user": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sslMode": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "require",
+            "verify-ca",
+            "verify-full"
+          ]
+        }
       }
     },
     "engines": {
@@ -63,80 +126,197 @@
       "description": "Query engine pool. The first entry is the default.",
       "items": {
         "type": "object",
-        "required": ["id", "kind", "endpoint"],
+        "required": [
+          "id",
+          "kind",
+          "endpoint"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-          "kind": { "type": "string", "minLength": 1 },
-          "endpoint": { "type": "string", "pattern": "^https?://" },
-          "routingGroup": { "type": "string" }
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endpoint": {
+            "type": "string",
+            "pattern": "^https?://"
+          },
+          "routingGroup": {
+            "type": "string"
+          }
         }
-      }
+      },
+      "minItems": 1
     },
     "catalogs": {
       "type": "array",
       "description": "Metadata catalog pool. The first entry is the default.",
       "items": {
         "type": "object",
-        "required": ["id", "kind", "endpoint"],
+        "required": [
+          "id",
+          "kind",
+          "endpoint"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
-          "kind": { "type": "string", "minLength": 1 },
-          "endpoint": { "type": "string", "pattern": "^https?://" },
-          "catalog": { "type": "string" }
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]+$"
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1
+          },
+          "endpoint": {
+            "type": "string",
+            "pattern": "^https?://"
+          },
+          "catalog": {
+            "type": "string"
+          }
         }
-      }
+      },
+      "minItems": 1
     },
     "server": {
       "type": "object",
       "properties": {
-        "replicas": { "type": "integer", "minimum": 1 },
-        "catalogBindings": { "type": "string" },
-        "contractsDir": { "type": "string" },
-        "catalogAssetsDir": { "type": "string" },
-        "notebookDir": { "type": "string" },
-        "metricsPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "otlpEndpoint": { "type": "string" },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "catalogBindings": {
+          "type": "string"
+        },
+        "contractsDir": {
+          "type": "string"
+        },
+        "catalogAssetsDir": {
+          "type": "string"
+        },
+        "notebookDir": {
+          "type": "string"
+        },
+        "metricsPort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "otlpEndpoint": {
+          "type": "string"
+        },
         "workspaces": {
           "type": "object",
           "properties": {
-            "enabled": { "type": "boolean" },
-            "secretName": { "type": "string" },
-            "policyConfigMap": { "type": "string" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "secretName": {
+              "type": "string"
+            },
+            "policyConfigMap": {
+              "type": "string"
+            }
           },
           "additionalProperties": false
         },
         "sharedModels": {
           "type": "object",
           "properties": {
-            "enabled": { "type": "boolean" },
-            "allowedOrigins": { "type": "string" },
-            "activeKey": { "type": "string" },
-            "keysetSecretName": { "type": "string" },
-            "authorityEnabled": { "type": "boolean" },
-            "useEnabled": { "type": "boolean" },
-            "authentikApiOrigin": { "type": "string" },
-            "adminGroupUuid": { "type": "string" },
-            "editorGroupUuid": { "type": "string" },
-            "readTokenSecretName": { "type": "string" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "allowedOrigins": {
+              "type": "string"
+            },
+            "activeKey": {
+              "type": "string"
+            },
+            "keysetSecretName": {
+              "type": "string"
+            },
+            "authorityEnabled": {
+              "type": "boolean"
+            },
+            "useEnabled": {
+              "type": "boolean"
+            },
+            "authentikApiOrigin": {
+              "type": "string"
+            },
+            "adminGroupUuid": {
+              "type": "string"
+            },
+            "editorGroupUuid": {
+              "type": "string"
+            },
+            "readTokenSecretName": {
+              "type": "string"
+            }
           }
         },
         "identity": {
           "type": "object",
           "properties": {
-            "kind": { "type": "string", "enum": ["oidc", "none"] },
-            "issuer": { "type": "string" },
-            "clientId": { "type": "string" },
-            "scopes": { "type": "string" },
-            "groupsClaim": { "type": "string" },
-            "redirectUri": { "type": "string" },
-            "adminGroup": { "type": "string" },
-            "editorGroup": { "type": "string" },
-            "userUuidClaim": { "type": "string" }
+            "kind": {
+              "type": "string",
+              "enum": [
+                "oidc",
+                "none"
+              ]
+            },
+            "issuer": {
+              "type": "string"
+            },
+            "clientId": {
+              "type": "string"
+            },
+            "scopes": {
+              "type": "string"
+            },
+            "groupsClaim": {
+              "type": "string"
+            },
+            "redirectUri": {
+              "type": "string"
+            },
+            "adminGroup": {
+              "type": "string"
+            },
+            "editorGroup": {
+              "type": "string"
+            },
+            "userUuidClaim": {
+              "type": "string"
+            },
+            "clientSecretSecretName": {
+              "type": "string",
+              "description": "Existing Secret holding oidc_client_secret. Required with kind=oidc unless secrets.existingSecret is set."
+            }
           }
         },
-        "sessionTtlSeconds": { "type": "integer", "minimum": 60 },
-        "handshakeTtlSeconds": { "type": "integer", "minimum": 30 },
-        "userStateTtlSeconds": { "type": "integer", "minimum": 60 }
+        "sessionTtlSeconds": {
+          "type": "integer",
+          "minimum": 60
+        },
+        "handshakeTtlSeconds": {
+          "type": "integer",
+          "minimum": 30
+        },
+        "userStateTtlSeconds": {
+          "type": "integer",
+          "minimum": 60
+        },
+        "bind": {
+          "type": "string",
+          "pattern": "^[^:]+:[0-9]{1,5}$"
+        },
+        "grants": {
+          "type": "string"
+        }
       }
     },
     "metrics": {
@@ -145,8 +325,12 @@
         "serviceMonitor": {
           "type": "object",
           "properties": {
-            "enabled": { "type": "boolean" },
-            "labels": { "type": "object" }
+            "enabled": {
+              "type": "boolean"
+            },
+            "labels": {
+              "type": "object"
+            }
           }
         }
       }
@@ -154,26 +338,97 @@
     "controller": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" },
-        "reconcileSeconds": { "type": "integer", "minimum": 1 },
-        "auditRetentionDays": { "type": "integer", "minimum": 1 }
+        "enabled": {
+          "type": "boolean"
+        },
+        "reconcileSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "auditRetentionDays": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "ingress": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" },
-        "className": { "type": "string" },
-        "host": { "type": "string" }
+        "enabled": {
+          "type": "boolean"
+        },
+        "className": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "secretName": {
+                "type": "string"
+              },
+              "hosts": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
       }
     },
-    "catalogAssets": { "type": "object", "required": ["size"], "properties": { "enabled": { "type": "boolean" }, "size": { "type": "string" }, "storageClassName": { "type": "string" } } },
+    "catalogAssets": {
+      "type": "object",
+      "required": [
+        "size"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "size": {
+          "type": "string"
+        },
+        "storageClassName": {
+          "type": "string"
+        }
+      }
+    },
     "persistence": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" },
-        "storageClassName": { "type": "string" },
-        "size": { "type": "string" }
+        "enabled": {
+          "type": "boolean"
+        },
+        "storageClassName": {
+          "type": "string"
+        },
+        "size": {
+          "type": "string"
+        },
+        "accessModes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "ReadWriteOnce",
+              "ReadWriteMany",
+              "ReadWriteOncePod"
+            ]
+          }
+        }
       }
     },
     "secrets": {
@@ -181,17 +436,75 @@
       "properties": {
         "existingSecret": {
           "type": "string",
-          "description": "Existing Secret to read database_url, state_url, oidc_client_secret and default from. Empty generates one."
+          "description": "Existing Secret carrying database_url, state_url, oidc_client_secret, and postgres_password when postgres.enabled. Empty renders a generated Secret."
         }
       }
     },
     "networkPolicy": {
       "type": "object",
       "properties": {
-        "enabled": { "type": "boolean" },
-        "ingressNamespaces": { "type": "array", "items": { "type": "string" } },
-        "metricsNamespaces": { "type": "array", "items": { "type": "string" } },
-        "egressPorts": { "type": "array", "items": { "type": "integer" } }
+        "enabled": {
+          "type": "boolean"
+        },
+        "ingressNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "metricsNamespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "egressPorts": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "service": {
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "valkey": {
+      "type": "object",
+      "description": "Passed through to the valkey subchart. Auth needs a matching state_url in secrets.existingSecret.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "auth": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        },
+        "dataStorage": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "requestedSize": {
+              "type": "string"
+            },
+            "className": {
+              "type": "string"
+            }
+          }
+        }
       }
     }
   }

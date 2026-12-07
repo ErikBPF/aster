@@ -89,8 +89,12 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check
-    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context)"
+ci: format-check lint test features repo-check providers-check local-stack-context-check chart-lint
+    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + chart)"
+
+# Release gate: everything CI checks plus a packaged chart in dist/.
+release-check: ci chart-package
+    @echo "RELEASE READY (ci + chart package in dist/)"
 
 # Explicit context prevents the benchmark demo from changing a default cluster.
 benchmark-backend-up:
@@ -257,31 +261,68 @@ compose-logs:
 chart-lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    helm dependency build {{chart}} 2>/dev/null || true
-    helm template aster {{chart}} \
-      | nix shell nixpkgs#kubeconform -c kubeconform -strict -summary -ignore-missing-schemas
-    if helm template aster {{chart}} --set server.workspaces.enabled=true >/dev/null 2>&1; then
-      echo "workspaces require verified identity and explicit storage configuration" >&2
-      exit 1
-    fi
-    helm template aster {{chart}} --set server.workspaces.enabled=true \
+    chart={{chart}}
+    kubeconform() {
+        nix shell nixpkgs#kubeconform -c kubeconform -strict -summary -ignore-missing-schemas
+    }
+    expect_fail() {
+        local why=$1
+        shift
+        if helm template aster "$chart" "$@" >/dev/null 2>&1; then
+            echo "$why" >&2
+            exit 1
+        fi
+    }
+    helm repo add valkey https://valkey.io/valkey-helm/ --force-update >/dev/null
+    helm dependency build "$chart"
+    helm lint --strict "$chart"
+    helm template aster "$chart" | kubeconform
+    helm template aster "$chart" --set server.workspaces.enabled=true \
       --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid \
-      --set server.identity.userUuidClaim=aster_user_uuid --set server.workspaces.secretName=workspace-settings \
-      --set server.workspaces.policyConfigMap=workspace-policy \
-      | nix shell nixpkgs#kubeconform -c kubeconform -strict -summary -ignore-missing-schemas
-    if helm template aster {{chart}} --set ingress.enabled=true >/dev/null 2>&1; then
-      echo "development identity must not render with ingress enabled" >&2
-      exit 1
+      --set server.identity.userUuidClaim=aster_user_uuid \
+      --set server.identity.clientSecretSecretName=workspace-oidc \
+      --set server.workspaces.secretName=workspace-settings \
+      --set server.workspaces.policyConfigMap=workspace-policy | kubeconform
+    helm template aster "$chart" --set ingress.enabled=true \
+      --set ingress.className=nginx --set ingress.host=aster.example.invalid \
+      --set ingress.tls[0].secretName=aster-tls --set ingress.tls[0].hosts[0]=aster.example.invalid \
+      --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid \
+      --set server.identity.clientSecretSecretName=aster-oidc \
+      --set server.identity.redirectUri=https://aster.example.invalid/callback | kubeconform
+    helm template aster "$chart" --set metrics.serviceMonitor.enabled=true \
+      --set metrics.serviceMonitor.labels.release=kube-prometheus-stack | kubeconform
+    helm template aster "$chart" --set networkPolicy.enabled=true \
+      --set 'networkPolicy.ingressNamespaces={ingress-nginx}' \
+      --set 'networkPolicy.metricsNamespaces={monitoring}' \
+      --set metrics.serviceMonitor.enabled=true | kubeconform
+    helm template aster "$chart" --set persistence.enabled=false | kubeconform
+    helm template aster "$chart" --set postgres.enabled=false \
+      --set database.host=db.example.invalid --set secrets.existingSecret=aster-database | kubeconform
+    helm template aster "$chart" --set secrets.existingSecret=aster-existing | kubeconform
+    helm template aster "$chart" --set postgres.persistence.subPath=pgdata | kubeconform
+    helm template aster "$chart" --set-string postgres.persistence.subPath=2026 | kubeconform
+    expect_fail "server.replicas > 1 is unsupported" --set server.replicas=2
+    expect_fail "external database requires database.host and secrets.existingSecret" --set postgres.enabled=false
+    expect_fail "valkey auth requires an existing state secret" --set valkey.auth.enabled=true
+    expect_fail "ingress requires an OIDC client secret" --set ingress.enabled=true \
+      --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid
+    expect_fail "ingress requires a non-localhost callback" --set ingress.enabled=true \
+      --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid \
+      --set server.identity.clientSecretSecretName=aster-oidc
+    without_assets=$(helm template aster "$chart" --set catalogAssets.enabled=false)
+    if printf '%s' "$without_assets" | grep -q "catalog-assets"; then
+        echo "catalogAssets.enabled=false must not render catalog asset resources" >&2
+        exit 1
     fi
-    if helm template aster {{chart}} --set ingress.enabled=true --set server.identity.kind=oidc >/dev/null 2>&1; then
-      echo "ingress requires a configured OIDC issuer" >&2
-      exit 1
-    fi
-    disabled=$(helm template aster {{chart}} --set catalogAssets.enabled=false)
-    if printf '%s' "$disabled" | grep -q "catalog-assets"; then
-      echo "catalogAssets.enabled=false must not render catalog asset resources" >&2
-      exit 1
-    fi
+
+# Package the chart for a release; the dependency is vendored into the archive.
+chart-package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    helm repo add valkey https://valkey.io/valkey-helm/ --force-update >/dev/null
+    helm dependency build {{chart}}
+    mkdir -p dist
+    helm package {{chart}} --destination dist
 
 chart-diff:
     helm template aster {{chart}}
@@ -291,7 +332,10 @@ chart-diff:
 chart-install: require-minikube
     #!/usr/bin/env bash
     set -euo pipefail
-    helm upgrade --install aster {{chart}} --namespace aster --create-namespace --kube-context {{quote(kube_context)}}
+    helm repo add valkey https://valkey.io/valkey-helm/ --force-update >/dev/null
+    helm dependency build {{chart}}
+    helm upgrade --install aster {{chart}} --namespace aster --create-namespace \
+      --kube-context {{quote(kube_context)}} --wait --timeout 5m
 
 chart-uninstall: require-minikube
     #!/usr/bin/env bash

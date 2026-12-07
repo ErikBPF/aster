@@ -110,7 +110,9 @@ query-building context; r8 authorizes staged execution with per-step RV while
 remaining design/policy stays open.
 
 [Provider matrix](provider-matrix.md) lists ports and selection sites.
-[Chart README](../charts/aster/README.md) owns Helm values. The dated
+[Chart README](../charts/aster/README.md) owns Helm values and the monitoring and
+persistence contract. The [0.1.0-alpha.1 release notes](releases/v0.1.0-alpha.1.md)
+list scope, install and known limitations. The dated
 [implementation record](implementation-one-pager.md),
 [quality audit](quality-audit.md), and
 [metadata compatibility study](metadata-compatibility.md) are background;

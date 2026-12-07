@@ -10,9 +10,9 @@
 # notebook store turns into a nested repository. Not content.
 data/
 
-# Helm resolves dependencies at render time (ecosystem convention): the lock and
-# the fetched subcharts are build products, the pin lives in Chart.yaml.
-charts/**/Chart.lock
+# Helm fetches the subchart tarball at build time. Chart.lock is committed so
+# a release pins the exact dependency; the fetched archive is a build product.
 charts/**/charts/
+dist/
 /worktrees/
 __pycache__/

@@ -1508,6 +1508,24 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
+/// Readiness touches both durable dependencies: the metadata store through a
+/// grant lookup and the session store through a session read. Liveness stays
+/// shallow so a dependency outage does not restart the process.
+async fn readyz(State(state): State<Arc<AppState>>) -> (StatusCode, &'static str) {
+    let probe = EngineId::new("readiness-probe");
+    let metadata = state
+        .grants
+        .allowed("readiness-probe", &probe)
+        .await
+        .is_ok();
+    let sessions = state.sessions.get("readiness-probe", now()).await.is_ok();
+    if metadata && sessions {
+        (StatusCode::OK, "ok")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "dependency unavailable")
+    }
+}
+
 /// Where this subject left off. Any signed-in user may keep their own place;
 /// the subject always comes from the session, never from the body.
 async fn get_state(
@@ -2926,6 +2944,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/catalog/{id}/{namespace}", get(web::catalog_namespace))
         .route("/catalog/{id}/{namespace}/{table}", get(web::catalog_table))
         .route("/healthz", get(healthz))
+        .route("/readyz", get(readyz))
         .route("/api/engines", get(list_engines))
         .route("/assets/{name}", get(web::asset))
         .route("/api/catalogs", get(list_catalogs))

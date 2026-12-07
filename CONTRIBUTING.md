@@ -72,16 +72,28 @@ Default delivery is container + chart, both living in this repo:
 - `docker-compose.yml` is the local stack (server, controller, PostgreSQL,
   Valkey and development Keycloak) and is the first stack a change must keep
   working.
-- `charts/aster/` is the Helm chart. Render and lint it before every release:
+- `charts/aster/` is the Helm chart. Render, lint and package it before every
+  release:
 
 ```bash
-just compose-up          # local stack, real Postgres
-just chart-lint          # helm dependency build + helm template + kubeconform
+just ci                 # includes chart-lint
+just release-check      # ci + dist/aster-<version>.tgz
 ```
 
 Images come from any public registry. `charts/aster/values.yaml` defaults to the
 `aster-server:local` image `just build-minikube` side-loads into minikube; pin a
-digest there when one is published.
+digest for a release.
+
+## Release
+
+1. Bump the workspace version in `Cargo.toml` and `version`/`appVersion` in
+   `charts/aster/Chart.yaml` together.
+2. Add the `CHANGELOG.md` section and `docs/releases/<version>.md` with scope,
+   install, monitoring, persistence and known limitations.
+3. Run `just release-check` on a clean checkout.
+4. Commit, tag `v<version>`, build and push the server image, attach
+   `dist/aster-<version>.tgz` to the release.
+5. Record the image digest in the release notes. Never reuse a tag.
 
 ## Change flow
 

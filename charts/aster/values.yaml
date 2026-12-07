@@ -28,6 +28,9 @@ postgres:
     size: 1Gi
     # Empty uses the cluster's default StorageClass.
     storageClassName: ""
+    # Empty mounts the claim root (pre-alpha layout). Set a subdirectory when the
+    # CSI volume adds lost+found; move existing data into it before upgrading.
+    subPath: ""
   resources:
     requests:
       cpu: 50m
@@ -65,6 +68,8 @@ server:
     policyConfigMap: ""
   # Browse catalog ID;engine ID;engine-native SQL catalog;policy, comma-separated.
   catalogBindings: polaris;trino-local;polaris;protected
+  # One writer per notebook checkout: the server takes an exclusive OS lock and
+  # the notebook PVC is ReadWriteOnce. A second replica refuses to start.
   replicas: 1
   bind: 0.0.0.0:8080
   notebookDir: /data/notebooks
@@ -106,12 +111,17 @@ server:
     kind: none
     issuer: ""
     clientId: aster
+    # Comma-separated. Add `groups` when your IdP gates the groups claim by
+    # scope (Authentik); Keycloak can map it without requesting the scope.
     scopes: openid
     groupsClaim: groups
     redirectUri: http://localhost:8080/callback
     adminGroup: aster-admins
     editorGroup: aster-editors
     userUuidClaim: ""
+    # Existing Secret with key `oidc_client_secret`. Empty uses the chart Secret
+    # when one is generated; required with `kind: oidc`.
+    clientSecretSecretName: ""
   resources:
     requests:
       cpu: 50m
@@ -139,6 +149,11 @@ ingress:
   enabled: false
   className: ""
   host: aster.local
+  annotations: {}
+  # Standard Ingress TLS blocks, for example:
+  #   - secretName: aster-tls
+  #     hosts: [aster.example.com]
+  tls: []
 
 catalogAssets:
   enabled: true
@@ -155,8 +170,9 @@ persistence:
 
 secrets:
   # Name of an existing Secret holding the database URL, the state URL and the
-  # OIDC client credential. When empty the chart generates its own, so a
-  # default install needs no external secret store.
+  # OIDC client credential (keys: database_url, state_url, oidc_client_secret;
+  # add postgres_password when the in-chart Postgres is enabled). When empty the
+  # chart generates its own, so a default install needs no external secret store.
   existingSecret: ""
 
 networkPolicy:
@@ -180,8 +196,10 @@ metrics:
     labels: {}
 
 # Session and handshake state (D18/D20). One instance for aster alone. The dev
-# default has no auth (reachable only inside the cluster); a shared deployment
-# sets `auth.enabled: true` and points `usersExistingSecret` at a Secret.
+# default has no auth (reachable only inside the cluster). Valkey holds session
+# tokens, so a shared deployment enables auth and supplies a matching
+# `state_url` through `secrets.existingSecret`; the chart cannot compose the
+# subchart ACL password into that URL.
 valkey:
   enabled: true
   auth:

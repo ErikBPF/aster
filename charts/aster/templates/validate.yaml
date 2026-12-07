@@ -1,0 +1,38 @@
+{{- /*
+Release guards. These combinations render a Deployment that cannot converge, so
+fail at template time instead of leaving a CrashLoopBackOff to diagnose.
+*/ -}}
+{{- if gt (int .Values.server.replicas) 1 }}
+{{- fail "server.replicas must be 1: the notebook checkout uses an exclusive lock and a ReadWriteOnce volume; scale-out needs a shared store first" }}
+{{- end }}
+{{- if and .Values.postgres.enabled .Values.database.host }}
+{{- fail "database.host is set while postgres.enabled is true: disable the in-chart Postgres or clear database.host" }}
+{{- end }}
+{{- if not .Values.postgres.enabled }}
+{{- if not .Values.database.host }}
+{{- fail "postgres.enabled=false requires database.host" }}
+{{- end }}
+{{- if not .Values.secrets.existingSecret }}
+{{- fail "postgres.enabled=false requires secrets.existingSecret carrying database_url" }}
+{{- end }}
+{{- end }}
+{{- if and (not .Values.valkey.enabled) (not .Values.secrets.existingSecret) }}
+{{- fail "valkey.enabled=false requires secrets.existingSecret carrying state_url" }}
+{{- end }}
+{{- if and .Values.valkey.auth.enabled (not .Values.secrets.existingSecret) }}
+{{- fail "valkey.auth.enabled requires secrets.existingSecret carrying a credential-bearing state_url" }}
+{{- end }}
+{{- if eq .Values.server.identity.kind "oidc" }}
+{{- if and (not .Values.secrets.existingSecret) (not .Values.server.identity.clientSecretSecretName) }}
+{{- fail "identity.kind=oidc requires server.identity.clientSecretSecretName or secrets.existingSecret" }}
+{{- end }}
+{{- end }}
+{{- if and .Values.ingress.enabled (hasPrefix "http://localhost" .Values.server.identity.redirectUri) }}
+{{- fail "ingress.enabled requires server.identity.redirectUri on the ingress host, not the localhost default" }}
+{{- end }}
+{{- if and .Values.metrics.serviceMonitor.enabled .Values.networkPolicy.enabled (not .Values.networkPolicy.metricsNamespaces) }}
+{{- fail "metrics.serviceMonitor with networkPolicy.enabled requires networkPolicy.metricsNamespaces" }}
+{{- end }}
+{{- if eq (int .Values.server.metricsPort) 8080 }}
+{{- fail "server.metricsPort must differ from the API port (8080)" }}
+{{- end }}

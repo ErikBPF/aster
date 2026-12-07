@@ -14,9 +14,10 @@ use std::sync::{Arc, Mutex};
 use aster_core::{
     AppConfig, AuditSink, BindingPolicy, Catalog, CatalogBindingConfig, CatalogConfig, CatalogId,
     CatalogRegistry, Column, ColumnSchema, CoreError, EngineConfig, EngineId, EngineInfo,
-    EngineRegistry, Grants, Health, InMemoryAudit, InMemoryGrants, InMemoryHandshakes, InMemoryLlm,
-    InMemorySessions, InMemoryUserState, Namespace, Notebook, NotebookOwners, NotebookStore,
-    QueryEngine, QueryRequest, QueryResult, TableRef, TableSchema, UserState, WorkingState,
+    EngineRegistry, Grants, Health, Identity, InMemoryAudit, InMemoryGrants, InMemoryHandshakes,
+    InMemoryLlm, InMemorySessions, InMemoryUserState, Namespace, Notebook, NotebookOwners,
+    NotebookStore, QueryEngine, QueryRequest, QueryResult, Role, SessionRecord, SessionRegistry,
+    TableRef, TableSchema, UserState, WorkingState,
 };
 use aster_server::{app_recorded, AppState, GitNotebookStore};
 use axum::body::Body;
@@ -238,6 +239,54 @@ impl Catalog for StubCatalog {
     }
 }
 
+/// Fails every grant lookup, so readiness can observe a metadata outage.
+struct FailingGrants;
+
+#[async_trait::async_trait]
+impl Grants for FailingGrants {
+    async fn allowed(&self, _: &str, _: &EngineId) -> aster_core::Result<bool> {
+        Err(CoreError::Storage("metadata store unavailable".into()))
+    }
+}
+
+/// Delegates writes and reads except `get`, which fails like a session outage.
+struct FailingSessions(InMemorySessions);
+
+#[async_trait::async_trait]
+impl SessionRegistry for FailingSessions {
+    async fn create(
+        &self,
+        subject: &str,
+        roles: Vec<Role>,
+        groups: Vec<String>,
+        user_agent: Option<String>,
+        now: i64,
+    ) -> aster_core::Result<SessionRecord> {
+        self.0.create(subject, roles, groups, user_agent, now).await
+    }
+
+    async fn create_verified(
+        &self,
+        identity: &Identity,
+        user_agent: Option<String>,
+        now: i64,
+    ) -> aster_core::Result<SessionRecord> {
+        self.0.create_verified(identity, user_agent, now).await
+    }
+
+    async fn get(&self, _: &str, _: i64) -> aster_core::Result<Option<SessionRecord>> {
+        Err(CoreError::Storage("session store unavailable".into()))
+    }
+
+    async fn revoke(&self, sid: &str) -> aster_core::Result<()> {
+        self.0.revoke(sid).await
+    }
+
+    async fn list(&self, subject: &str) -> aster_core::Result<Vec<SessionRecord>> {
+        self.0.list(subject).await
+    }
+}
+
 #[derive(Default, World)]
 struct Contract {
     /// Executions of the stub engine, observable across steps.
@@ -259,6 +308,8 @@ struct Contract {
     notebook_owners: Arc<aster_core::InMemoryNotebookOwners>,
     notebook_write: Arc<tokio::sync::Mutex<()>>,
     grants: Option<Arc<InMemoryGrants>>,
+    fail_metadata: bool,
+    fail_sessions: bool,
     audit: Option<Arc<InMemoryAudit>>,
     user_state: Option<Arc<InMemoryUserState>>,
     default_engine: Option<EngineId>,
@@ -461,7 +512,11 @@ impl Contract {
             config,
             engines,
             catalogs,
-            grants: grants_dyn(self),
+            grants: if self.fail_metadata {
+                Arc::new(FailingGrants)
+            } else {
+                grants_dyn(self)
+            },
             audit: audit_dyn(self),
             notebooks,
             notebook_owners: self.notebook_owners.clone(),
@@ -476,7 +531,11 @@ impl Contract {
             compiled_contracts: None,
             contracts: Arc::new(Vec::new()),
             http: reqwest::Client::new(),
-            sessions: Arc::new(InMemorySessions::new(3600)),
+            sessions: if self.fail_sessions {
+                Arc::new(FailingSessions(InMemorySessions::new(3600)))
+            } else {
+                Arc::new(InMemorySessions::new(3600))
+            },
             handshakes: Arc::new(InMemoryHandshakes::new(300)),
             session_ttl_seconds: 3600,
             user_state: user_state_dyn(self),
@@ -785,6 +844,33 @@ async fn no_default_engine(world: &mut Contract) {
 async fn health(world: &mut Contract) {
     let request = world.get("/healthz");
     world.send(request).await;
+}
+
+#[when(expr = "the readiness endpoint is requested")]
+async fn readiness(world: &mut Contract) {
+    let request = world.get("/readyz");
+    world.send(request).await;
+}
+
+#[given(expr = "the metadata store is unavailable")]
+async fn metadata_store_unavailable(world: &mut Contract) {
+    world.fail_metadata = true;
+}
+
+#[given(expr = "the session store is unavailable")]
+async fn session_store_unavailable(world: &mut Contract) {
+    world.fail_sessions = true;
+}
+
+#[then(expr = "the liveness endpoint still answers 200")]
+async fn liveness_still_answers(world: &mut Contract) {
+    let request = world.get("/healthz");
+    world.send(request).await;
+    assert_eq!(
+        world.status,
+        Some(StatusCode::OK),
+        "liveness must not depend on readiness"
+    );
 }
 
 #[when(expr = "the engine inventory is requested")]
