@@ -345,7 +345,7 @@ pub(crate) async fn current_principal(
     headers: &HeaderMap,
     isolated_dev_admin: bool,
 ) -> std::result::Result<Principal, ApiError> {
-    let (caller, verified) = principal_with_session(state, headers).await?;
+    let (caller, verified, _) = principal_with_session(state, headers).await?;
     if verified {
         let provider = state.current_identity.as_deref().ok_or_else(unavailable)?;
         return Ok(refresh_for_shared(provider, &caller).await?);

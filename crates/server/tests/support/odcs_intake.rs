@@ -58,6 +58,7 @@ pub async fn namespace_checks(mode: &str) {
                 endpoint: "local".into(),
                 routing_group: None,
                 delegation: None,
+                credential: None,
             }],
             catalogs: vec![CatalogConfig {
                 id: "fixture".into(),

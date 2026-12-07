@@ -19,8 +19,10 @@ cd "$(dirname "$0")/.."
 context=${ASTER_LIVE_CONTEXT:-aster}
 trino_namespace=${ASTER_LIVE_TRINO_NAMESPACE:-trino}
 spark_namespace=${ASTER_LIVE_SPARK_NAMESPACE:-spark-jobs}
+starrocks_namespace=${ASTER_LIVE_STARROCKS_NAMESPACE:-starrocks}
 gateway_port=${ASTER_LIVE_GATEWAY_PORT:-18092}
 spark_port=${ASTER_LIVE_SPARK_PORT:-15092}
+starrocks_port=${ASTER_LIVE_STARROCKS_PORT:-18032}
 server_port=${ASTER_LIVE_SERVER_PORT:-18090}
 binary=${ASTER_SERVER_BIN:-target/debug/aster-server}
 
@@ -99,6 +101,7 @@ test -x "$binary" || {
 
 kubectl --context "$context" get namespace "$trino_namespace" >/dev/null
 kubectl --context "$context" get namespace "$spark_namespace" >/dev/null
+kubectl --context "$context" get namespace "$starrocks_namespace" >/dev/null
 
 kubectl --context "$context" -n "$trino_namespace" \
   port-forward svc/trino-gateway "${gateway_port}:8080" >"$work/gateway-forward.log" 2>&1 &
@@ -106,13 +109,17 @@ pids+=($!)
 kubectl --context "$context" -n "$spark_namespace" \
   port-forward svc/spark-connect-aster "${spark_port}:15002" >"$work/spark-forward.log" 2>&1 &
 pids+=($!)
+kubectl --context "$context" -n "$starrocks_namespace" \
+  port-forward svc/starrocks-fe "${starrocks_port}:8030" >"$work/starrocks-forward.log" 2>&1 &
+pids+=($!)
 
 wait_for_http "http://127.0.0.1:${gateway_port}/v1/info"
+wait_for_http "http://127.0.0.1:${starrocks_port}/api/health"
 
 ASTER_BIND="127.0.0.1:${server_port}" \
-ASTER_ENGINES="trino-gw;trino;http://127.0.0.1:${gateway_port};lab,spark-live;spark;http://127.0.0.1:${spark_port}" \
-ASTER_CATALOG_BINDINGS="polaris;trino-gw;polaris;unprotected,polaris;spark-live;polaris;unprotected" \
-ASTER_GRANTS="alice:trino-gw,alice:spark-live" \
+ASTER_ENGINES="trino-gw;trino;http://127.0.0.1:${gateway_port};lab,spark-live;spark;http://127.0.0.1:${spark_port},starrocks;starrocks;http://127.0.0.1:${starrocks_port};;root:" \
+ASTER_CATALOG_BINDINGS="polaris;trino-gw;polaris;unprotected,polaris;spark-live;polaris;unprotected,polaris;starrocks;default_catalog;unprotected" \
+ASTER_GRANTS="alice:trino-gw,alice:spark-live,alice:starrocks" \
 "$binary" >"$work/server.log" 2>&1 &
 pids+=($!)
 
@@ -127,6 +134,11 @@ query_check "trino through the gateway returns the tpch row count" \
 query_check "the spark cluster returns three rows" \
   alice editor '{"engine":"spark-live","sql":"select explode(sequence(1, 3)) as n"}' \
   '.columns[0].name == "n" and (.rows | length) == 3'
+
+# --- a cell runs on StarRocks over its HTTP SQL API --------------------------
+query_check "the StarRocks engine returns a scalar row" \
+  alice editor '{"engine":"starrocks","sql":"select 1 as n"}' \
+  '.columns[0].name == "n" and .rows == [[1]] and (.truncated | not)'
 
 # --- the routing group reaches the gateway -----------------------------------
 check "the gateway lists exactly one active backend in routing group lab" \
@@ -149,6 +161,8 @@ check "the audit trail lists a successful trino run for alice" \
   jq -e 'any(.[]; .subject == "alice" and .engine == "trino-gw" and .ok)' "$work/audit.json"
 check "the audit trail lists a successful spark run for alice" \
   jq -e 'any(.[]; .subject == "alice" and .engine == "spark-live" and .ok)' "$work/audit.json"
+check "the audit trail lists a successful StarRocks run for alice" \
+  jq -e 'any(.[]; .subject == "alice" and .engine == "starrocks" and .ok)' "$work/audit.json"
 check "the audit trail lists bob's refusal" \
   jq -e 'any(.[]; .subject == "bob" and .ok == false)' "$work/audit.json"
 

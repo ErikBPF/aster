@@ -32,6 +32,60 @@ pub struct EngineInfo {
     pub routing_group: Option<String>,
 }
 
+/// A short-lived credential issued by the identity provider for this signed-in
+/// user. Engines that accept the provider's token validate it themselves; the
+/// value never reaches a client or a log line.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineToken {
+    pub value: String,
+    /// Unix seconds. A token at or past this time is not usable.
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for EngineToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineToken")
+            .field("value", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// The verified caller an engine may act as. `token` is present only for a
+/// verified OIDC session whose provider issued a JWT usable by a backend.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EngineIdentity {
+    pub subject: String,
+    pub token: Option<EngineToken>,
+}
+
+impl std::fmt::Debug for EngineIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineIdentity")
+            .field("subject", &self.subject)
+            .field("token", &self.token)
+            .finish()
+    }
+}
+
+impl EngineIdentity {
+    pub fn subject(subject: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            token: None,
+        }
+    }
+
+    /// The token value when it is still valid at `now`; expired credentials
+    /// are refused by the caller rather than sent to a backend.
+    pub fn valid_token(&self, now: i64) -> Option<&str> {
+        self.token
+            .as_ref()
+            .filter(|token| token.expires_at > now)
+            .map(|token| token.value.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryRequest {
     pub sql: String,
@@ -68,12 +122,12 @@ pub trait QueryEngine: Send + Sync {
     async fn health(&self) -> Health;
     async fn execute(&self, request: QueryRequest) -> Result<QueryResult>;
     /// Protected bindings may use only an adapter that explicitly accepts a
-    /// verified session subject and enforces it at the backend. Shared adapters
+    /// verified session identity and enforces it at the backend. Shared adapters
     /// remain closed until that backend policy is implemented and tested.
     async fn execute_as_verified(
         &self,
         _request: QueryRequest,
-        _subject: &str,
+        _identity: &EngineIdentity,
     ) -> Result<QueryResult> {
         Err(crate::CoreError::Unauthorized(
             "engine has no authenticated delegation".into(),

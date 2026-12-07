@@ -30,6 +30,19 @@ Feature: Engine pool and routing groups
     When the coordinator advertises a next page on its own address
     Then the follow-up request goes to "http://gateway:8080"
 
+  Scenario: A StarRocks cell uses the FE HTTP SQL API
+    Given engine "starrocks" is configured with catalog "default_catalog"
+    When a cell runs on engine "starrocks"
+    Then the request goes to "/api/v1/catalogs/default_catalog/sql"
+    And the response's newline-delimited JSON becomes columns and rows
+
+  Scenario: A protected Trino cell sends the signed-in user's provider token
+    Given protected Trino delegation is configured in "passthrough" mode
+    And a verified session carries an unexpired access token
+    When a cell runs on the protected engine
+    Then the request carries that token as "Authorization: Bearer"
+    And an expired or missing token refuses before the request
+
   Scenario: An unknown engine kind is refused at startup
     Given ASTER_ENGINES is "x;duckdb;http://localhost:1"
     Then startup fails naming the unknown engine kind

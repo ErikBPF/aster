@@ -137,6 +137,13 @@ pub struct AppState {
 
 async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
     config.validate_catalog_bindings()?;
+    if std::env::var("ASTER_ALLOW_PROTECTED_METADATA").as_deref() == Ok("1")
+        && std::env::var("ASTER_SIM_MODE").as_deref() != Ok("1")
+    {
+        anyhow::bail!(
+            "ASTER_ALLOW_PROTECTED_METADATA requires ASTER_SIM_MODE=1; it is a simulation-only metadata policy"
+        );
+    }
     let mut engines = EngineRegistry::new();
     for engine_config in &config.engines {
         engines.register(aster_engines::engine_from_config(engine_config)?);
@@ -1115,6 +1122,7 @@ pub(crate) async fn execute_query(
     state: &AppState,
     principal: &Principal,
     verified_session: bool,
+    engine_token: Option<&aster_core::EngineToken>,
     body: &QueryBody,
 ) -> Result<aster_core::QueryResult, CoreError> {
     let mut body = body.clone();
@@ -1127,6 +1135,7 @@ pub(crate) async fn execute_query(
                 state,
                 principal,
                 verified_session,
+                engine_token,
                 &mut body,
                 &mut engine_id,
             )
@@ -1170,6 +1179,7 @@ async fn run_attempt(
     state: &AppState,
     principal: &Principal,
     verified_session: bool,
+    engine_token: Option<&aster_core::EngineToken>,
     body: &mut QueryBody,
     engine_id: &mut Option<EngineId>,
 ) -> Result<(aster_core::QueryResult, String), CoreError> {
@@ -1255,7 +1265,13 @@ async fn run_attempt(
     };
     let result = if binding.policy == aster_core::BindingPolicy::Protected {
         engine
-            .execute_as_verified(request, &principal.subject)
+            .execute_as_verified(
+                request,
+                &aster_core::EngineIdentity {
+                    subject: principal.subject.clone(),
+                    token: engine_token.cloned(),
+                },
+            )
             .await?
     } else {
         engine.execute(request).await?
@@ -1331,11 +1347,24 @@ pub(crate) fn protected_catalogs_present(state: &AppState) -> bool {
         .any(|binding| binding.policy == aster_core::BindingPolicy::Protected)
 }
 
+/// Dev-only opt-in for the identity simulation: a protected binding normally
+/// hides catalog and engine names because there is no metadata policy. With
+/// this flag the reader may see names, while execution still goes through
+/// `execute_as_verified` and the backend token. Do not enable it in a shared
+/// deployment without a real per-user metadata policy.
+fn allow_protected_metadata() -> bool {
+    std::env::var("ASTER_ALLOW_PROTECTED_METADATA").is_ok_and(|value| value == "1")
+}
+
 pub(crate) fn catalog_metadata_visible(state: &AppState, id: &str) -> bool {
-    !protected_catalogs_present(state)
-        && state.config.catalog_bindings.iter().any(|binding| {
-            binding.catalog == id && binding.policy == aster_core::BindingPolicy::Unprotected
-        })
+    let allow_protected = allow_protected_metadata();
+    if !allow_protected && protected_catalogs_present(state) {
+        return false;
+    }
+    state.config.catalog_bindings.iter().any(|binding| {
+        binding.catalog == id
+            && (binding.policy == aster_core::BindingPolicy::Unprotected || allow_protected)
+    })
 }
 
 pub(crate) fn require_catalog_metadata(state: &AppState, id: &str) -> Result<(), CoreError> {
@@ -1371,14 +1400,21 @@ pub(crate) async fn principal(
 
 /// The provenance bit requires a stored session created after verified OIDC
 /// identity. A cookie alone, a legacy/dev session, or a header cannot set it.
+/// A provider access token rides only with a verified session and is returned
+/// only while it is still valid.
 pub(crate) async fn principal_with_session(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(Principal, bool), ApiError> {
+) -> Result<(Principal, bool, Option<aster_core::EngineToken>), ApiError> {
     if let Some(sid) = cookie(headers, "aster_session") {
         match state.sessions.get(&sid, now()).await {
             Ok(Some(record)) => {
                 let verified_session = record.verified;
+                let engine_token = if record.verified {
+                    record.engine_token.filter(|token| token.expires_at > now())
+                } else {
+                    None
+                };
                 return Ok((
                     Principal {
                         subject: record.subject,
@@ -1387,6 +1423,7 @@ pub(crate) async fn principal_with_session(
                         user_uuid: record.user_uuid,
                     },
                     verified_session,
+                    engine_token,
                 ));
             }
             // Fail closed (D20): an unknown, revoked or expired session is not a
@@ -1427,6 +1464,7 @@ pub(crate) async fn principal_with_session(
             user_uuid: None,
         },
         false,
+        None,
     ))
 }
 
@@ -1555,7 +1593,9 @@ pub(crate) async fn available_engines(
         if state.config.catalog_bindings.iter().any(|binding| {
             candidates.contains(binding.catalog.as_str())
                 && binding.engine == id.0
-                && binding.policy == aster_core::BindingPolicy::Unprotected
+                && (binding.policy == aster_core::BindingPolicy::Unprotected
+                    || (allow_protected_metadata()
+                        && binding.policy == aster_core::BindingPolicy::Protected))
         }) && state.grants.allowed(&principal.subject, id).await?
         {
             available.push(engine);
@@ -1599,8 +1639,16 @@ async fn run_query(
     headers: HeaderMap,
     Json(body): Json<QueryBody>,
 ) -> Result<Json<aster_core::QueryResult>, ApiError> {
-    let (principal, verified_session) = principal_with_session(&state, &headers).await?;
-    let result = execute_query(&state, &principal, verified_session, &body).await?;
+    let (principal, verified_session, engine_token) =
+        principal_with_session(&state, &headers).await?;
+    let result = execute_query(
+        &state,
+        &principal,
+        verified_session,
+        engine_token.as_ref(),
+        &body,
+    )
+    .await?;
     if let (Some(notebook), Some(cell)) = (body.notebook.as_deref(), body.cell.as_deref()) {
         let columns: Vec<String> = result
             .columns

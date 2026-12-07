@@ -13,8 +13,8 @@ use base64::Engine;
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
 use openidconnect::{
     AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
-    TokenResponse,
+    EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    RedirectUrl, Scope, TokenResponse,
 };
 use tokio::sync::RwLock;
 
@@ -203,6 +203,21 @@ impl IdentityProvider for OidcProvider {
     /// Exchanges the authorization code, validates the ID token, and derives the
     /// subject plus its aster roles from the group claim.
     async fn complete(&self, code: &str, verifier: &str, nonce: &str) -> Result<Identity> {
+        Ok(self
+            .complete_with_credential(code, verifier, nonce)
+            .await?
+            .0)
+    }
+
+    /// Same exchange, plus the access token a backend can validate itself. Only
+    /// a JWT-shaped token is kept: Trino and StarRocks validate the signature
+    /// against the issuer's JWKS, so an opaque token would only fail later.
+    async fn complete_with_credential(
+        &self,
+        code: &str,
+        verifier: &str,
+        nonce: &str,
+    ) -> Result<(Identity, Option<aster_core::EngineToken>)> {
         let client = self.client().await?;
         let response = client
             .exchange_code(AuthorizationCode::new(code.to_string()))
@@ -225,13 +240,67 @@ impl IdentityProvider for OidcProvider {
             .user_uuid_claim
             .as_deref()
             .and_then(|claim| user_uuid_from_jwt(&id_token.to_string(), claim));
-        Ok(Identity {
-            subject: claims.subject().to_string(),
-            roles: map_roles(&groups, &self.config.admin_group, &self.config.editor_group),
-            groups,
-            user_uuid,
-        })
+        let engine_token = engine_token(response.access_token().secret(), response.expires_in());
+        Ok((
+            Identity {
+                subject: claims.subject().to_string(),
+                roles: map_roles(&groups, &self.config.admin_group, &self.config.editor_group),
+                groups,
+                user_uuid,
+            },
+            engine_token,
+        ))
     }
+}
+
+/// Access tokens are opaque for some providers; only a JWT can be verified by
+/// a backend's JWKS check. A 30-second margin keeps a token from expiring in
+/// flight. The value is never logged.
+fn engine_token(
+    value: &str,
+    lifetime: Option<std::time::Duration>,
+) -> Option<aster_core::EngineToken> {
+    let segments: Vec<&str> = value.split('.').collect();
+    if segments.len() != 3 || segments.iter().any(|segment| segment.is_empty()) {
+        return None;
+    }
+    if value.len() > 16_384 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    // Providers may omit `expires_in` even when the JWT carries `exp`. The
+    // fallback only bounds the local lifetime; the backend still verifies the
+    // signature against its own JWKS.
+    let seconds = match lifetime {
+        Some(lifetime) => lifetime.as_secs() as i64,
+        None => jwt_lifetime_seconds(value, now)?,
+    };
+    let expires_at = now + seconds - 30;
+    if expires_at <= 0 {
+        return None;
+    }
+    Some(aster_core::EngineToken {
+        value: value.to_string(),
+        expires_at,
+    })
+}
+
+/// Bounded lifetime from a JWT `exp` claim: positive, at most 24 hours out.
+fn jwt_lifetime_seconds(jwt: &str, now: i64) -> Option<i64> {
+    let payload = jwt.split('.').nth(1)?;
+    let bytes = B64
+        .decode(payload)
+        .or_else(|_| {
+            base64::engine::general_purpose::URL_SAFE.decode(payload.trim_end_matches('='))
+        })
+        .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let expiry = value.get("exp")?.as_i64()?;
+    let lifetime = expiry - now;
+    (lifetime > 30 && lifetime <= 24 * 60 * 60).then_some(lifetime)
 }
 
 /// Highest matching group wins; everyone else is a viewer.
@@ -364,6 +433,24 @@ mod tests {
             map_roles(&["/aster-admins".into()], cfg.0, cfg.1),
             vec![Role::Admin]
         );
+    }
+
+    #[test]
+    fn engine_token_falls_back_to_bounded_jwt_expiry() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let jwt = jwt_with(&format!(r#"{{"sub":"alice","exp":{}}}"#, now + 600));
+        let token = engine_token(&jwt, None).expect("exp fallback");
+        assert!(token.expires_at > now + 500);
+        assert!(engine_token(&jwt, Some(Duration::from_secs(120))).is_some());
+        assert!(engine_token("opaque-token", None).is_none());
+        let expired = jwt_with(&format!(r#"{{"exp":{}}}"#, now - 60));
+        assert!(engine_token(&expired, None).is_none());
+        let too_long = jwt_with(&format!(r#"{{"exp":{}}}"#, now + 48 * 60 * 60));
+        assert!(engine_token(&too_long, None).is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use aster_core::*;
@@ -19,6 +19,7 @@ use tower::ServiceExt;
 struct CountingEngine {
     info: EngineInfo,
     calls: Arc<AtomicUsize>,
+    identity: Arc<Mutex<Option<EngineIdentity>>>,
 }
 
 #[async_trait::async_trait]
@@ -37,11 +38,16 @@ impl QueryEngine for CountingEngine {
             truncated: false,
         })
     }
-    async fn execute_as_verified(&self, _: QueryRequest, subject: &str) -> Result<QueryResult> {
+    async fn execute_as_verified(
+        &self,
+        _: QueryRequest,
+        identity: &EngineIdentity,
+    ) -> Result<QueryResult> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        *self.identity.lock().unwrap() = Some(identity.clone());
         Ok(QueryResult {
             columns: vec![],
-            rows: vec![vec![json!(subject)]],
+            rows: vec![vec![json!(identity.subject)]],
             truncated: false,
         })
     }
@@ -102,6 +108,7 @@ impl NotebookStore for NoNotebooks {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn fixture_with_sessions(
     policy: &str,
 ) -> (
@@ -109,9 +116,11 @@ fn fixture_with_sessions(
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
     Arc<InMemorySessions>,
+    Arc<Mutex<Option<EngineIdentity>>>,
 ) {
     let engine_calls = Arc::new(AtomicUsize::new(0));
     let catalog_calls = Arc::new(AtomicUsize::new(0));
+    let handoff = Arc::new(Mutex::new(None));
     let mut engines = EngineRegistry::new();
     engines.register(Arc::new(CountingEngine {
         info: EngineInfo {
@@ -121,6 +130,7 @@ fn fixture_with_sessions(
             routing_group: None,
         },
         calls: engine_calls.clone(),
+        identity: handoff.clone(),
     }));
     let mut catalogs = CatalogRegistry::new();
     catalogs.register(Arc::new(CountingCatalog {
@@ -156,6 +166,7 @@ fn fixture_with_sessions(
                 endpoint: "local".into(),
                 routing_group: None,
                 delegation: None,
+                credential: None,
             }],
             catalogs: vec![CatalogConfig {
                 id: "lake".into(),
@@ -205,11 +216,17 @@ fn fixture_with_sessions(
         dev_login: true,
         metrics: Arc::new(Metrics::new()),
     };
-    (app(Arc::new(state)), engine_calls, catalog_calls, sessions)
+    (
+        app(Arc::new(state)),
+        engine_calls,
+        catalog_calls,
+        sessions,
+        handoff,
+    )
 }
 
 fn fixture(policy: &str) -> (Router, Arc<AtomicUsize>, Arc<AtomicUsize>) {
-    let (app, engine_calls, catalog_calls, _) = fixture_with_sessions(policy);
+    let (app, engine_calls, catalog_calls, _, _) = fixture_with_sessions(policy);
     (app, engine_calls, catalog_calls)
 }
 
@@ -368,7 +385,7 @@ async fn missing_binding_cannot_browse_privileged_catalog_metadata() {
 
 #[tokio::test]
 async fn protected_query_requires_a_live_session_before_authenticated_engine_handoff() {
-    let (app, engine_calls, _, sessions) = fixture_with_sessions("protected");
+    let (app, engine_calls, _, sessions, _) = fixture_with_sessions("protected");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -460,4 +477,82 @@ async fn protected_query_requires_a_live_session_before_authenticated_engine_han
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(engine_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_verified_session_forwards_its_engine_token_to_the_protected_adapter() {
+    let (app, _, _, sessions, handoff) = fixture_with_sessions("protected");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let identity = Identity {
+        subject: "alice".into(),
+        roles: vec![Role::Editor],
+        groups: vec![],
+        user_uuid: None,
+    };
+    let record = sessions
+        .create_verified_with_token(
+            &identity,
+            Some(EngineToken {
+                value: "header.payload.signature".into(),
+                expires_at: now + 300,
+            }),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/query")
+        .header("content-type", "application/json")
+        .header("cookie", format!("aster_session={}", record.sid))
+        .body(Body::from(
+            json!({"sql":"SELECT 1", "engine":"shared", "catalog_context":"lake"}).to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let handed_off = handoff.lock().unwrap().clone().expect("engine handoff");
+    assert_eq!(handed_off.subject, "alice");
+    assert_eq!(
+        handed_off.token.as_ref().map(|token| token.value.as_str()),
+        Some("header.payload.signature")
+    );
+
+    // An expired provider token is not forwarded; a real adapter refuses it.
+    let expired = sessions
+        .create_verified_with_token(
+            &identity,
+            Some(EngineToken {
+                value: "expired.payload.signature".into(),
+                expires_at: now - 1,
+            }),
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/query")
+        .header("content-type", "application/json")
+        .header("cookie", format!("aster_session={}", expired.sid))
+        .body(Body::from(
+            json!({"sql":"SELECT 1", "engine":"shared", "catalog_context":"lake"}).to_string(),
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        handoff
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("engine handoff")
+            .token,
+        None
+    );
 }

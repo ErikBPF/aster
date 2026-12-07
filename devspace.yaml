@@ -13,6 +13,7 @@ name: aster
 #   local  (default) everything, in dependency order
 #   trino  aster + Trino through its gateway and the Polaris Iceberg catalog, no Spark
 #   spark  aster + Spark Connect, no Trino
+#   sim    Authentik -> Aster -> StarRocks -> Polaris identity simulation
 #   apps   aster only, for shell/UI work
 # Engines/catalogs a profile leaves out are reported unhealthy by aster but do not block it.
 localRegistry:
@@ -25,6 +26,8 @@ profiles:
   # aster only, for shell/UI work without the compute backends.
   - name: apps
     patches:
+      - op: remove
+        path: deployments.starrocks
       - op: remove
         path: deployments.polaris
       - op: remove
@@ -49,6 +52,8 @@ profiles:
   - name: trino
     patches:
       - op: remove
+        path: deployments.starrocks
+      - op: remove
         path: deployments.yunikorn
       - op: remove
         path: deployments.spark-operator
@@ -66,6 +71,8 @@ profiles:
   # aster plus Spark Connect, no Trino.
   - name: spark
     patches:
+      - op: remove
+        path: deployments.starrocks
       - op: remove
         path: deployments.polaris
       - op: remove
@@ -85,12 +92,34 @@ profiles:
           create_deployments spark-connect
           create_deployments aster
 
+  # Full identity simulation: Authentik -> Aster -> StarRocks -> Polaris.
+  - name: sim
+    patches:
+      - op: replace
+        path: pipelines.deploy.run
+        value: |-
+          create_deployments sim-namespaces
+          create_deployments sim-authentik
+          kubectl wait --for=condition=Available --timeout=300s deployment/authentik-server -n authentik
+          create_deployments sim-polaris
+          create_deployments sim-trino
+          create_deployments sim-tpch
+          create_deployments sim-starrocks
+          create_deployments sim-catalog-init
+          create_deployments sim-aster
+
 deployments:
   namespaces:
     namespace: default
     kubectl:
       manifests:
         - k8s/stack/namespaces.yaml
+
+  sim-namespaces:
+    namespace: default
+    kubectl:
+      manifests:
+        - k8s/sim/namespaces.yaml
 
   trino:
     namespace: trino
@@ -147,11 +176,56 @@ deployments:
       manifests:
         - k8s/stack/spark-connect.yaml
 
+  # Single-node StarRocks (FE + BE in one pod), dev-only.
+  starrocks:
+    namespace: starrocks
+    kubectl:
+      manifests:
+        - k8s/stack/starrocks.yaml
+
   aster:
     namespace: aster
     kubectl:
       manifests:
         - k8s/stack/aster.yaml
+
+  # Identity simulation profile. Each sim deployment uses the k8s/sim copy so
+  # the generic stack values are untouched.
+  sim-authentik:
+    namespace: authentik
+    kubectl:
+      manifests:
+        - k8s/sim/authentik.yaml
+  sim-polaris:
+    namespace: polaris
+    kubectl:
+      manifests:
+        - k8s/sim/polaris.yaml
+  sim-trino:
+    namespace: trino
+    kubectl:
+      manifests:
+        - k8s/sim/trino.yaml
+  sim-tpch:
+    namespace: polaris
+    kubectl:
+      manifests:
+        - k8s/sim/tpch.yaml
+  sim-starrocks:
+    namespace: starrocks
+    kubectl:
+      manifests:
+        - k8s/sim/starrocks.yaml
+  sim-catalog-init:
+    namespace: starrocks
+    kubectl:
+      manifests:
+        - k8s/sim/catalog-init.yaml
+  sim-aster:
+    namespace: aster
+    kubectl:
+      manifests:
+        - k8s/sim/aster.yaml
 
 dev:
   server:
@@ -168,6 +242,7 @@ pipelines:
       create_deployments polaris
       create_deployments trino trino-gateway
       create_deployments tpch
+      create_deployments starrocks
       # Serially: both helm deployments would otherwise race to write the same
       # helm binary under ~/.devspace/bin, and YuniKorn must be up first anyway
       # because spark-operator's batchScheduler points at it.

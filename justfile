@@ -704,6 +704,14 @@ polaris-delta-validation:
 trino-data-policy-validation:
     python3 tests/trino-data-policy.py gate
 
+# Disposable Authentik-issued token through the Trino passthrough adapter.
+authentik-passthrough-validation:
+    python3 tests/authentik-passthrough.py
+
+# Disposable StarRocks all-in-one container and a real HTTP SQL query.
+starrocks-live-validation:
+    bash tests/starrocks-live.sh
+
 # Actual Rust Spark Connect wire into a disposable authenticated fake proxy.
 # This proves handoff only; protected production Spark remains disabled.
 spark-proxy-handoff-validation:

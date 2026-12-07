@@ -739,11 +739,14 @@ async fn redeem_callback(
         .identity
         .as_ref()
         .ok_or_else(|| CoreError::NotFound("identity provider not configured".into()))?;
-    let identity = identity_provider.complete(&code, verifier, nonce).await?;
+    let (identity, engine_token) = identity_provider
+        .complete_with_credential(&code, verifier, nonce)
+        .await?;
     let record = state
         .sessions
-        .create_verified(
+        .create_verified_with_token(
             &identity,
+            engine_token,
             headers
                 .get(header::USER_AGENT)
                 .and_then(|value| value.to_str().ok())

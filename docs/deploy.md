@@ -10,7 +10,7 @@ public endpoint.
 |---|---|---|
 | Bare server | `ASTER_BIND=127.0.0.1:8080 ASTER_ENGINES='mock-local;mock;local' ASTER_CATALOGS='mock-local;mock;local' ASTER_CATALOG_BINDINGS='mock-local;mock-local;mock-local;unprotected' just run` | Browser/API against in-process metadata and mock providers. Open `http://127.0.0.1:8080/dev-login`. No durable database or live query engine. |
 | Compose | `just compose-up`; `just compose-logs`; `just compose-down` | Server, controller, PostgreSQL, Valkey and development Keycloak with mock catalog/engine. Compose creates named volumes for notebooks, database and state. |
-| Full local stack | `just stack-bootstrap local`; `just stack-status` | Dedicated minikube with Aster, Polaris/RustFS, Trino/Gateway and Spark Connect. Resource defaults are 12 CPUs and 64 GiB; override `ASTER_STACK_CPUS` and `ASTER_STACK_MEMORY` for a smaller host. |
+| Full local stack | `just stack-bootstrap local`; `just stack-status` | Dedicated minikube with Aster, Polaris/RustFS, Trino/Gateway, Spark Connect and a single-node StarRocks. Resource defaults are 12 CPUs and 64 GiB; override `ASTER_STACK_CPUS` and `ASTER_STACK_MEMORY` for a smaller host. |
 | Helm chart | `just chart-lint`; `just minikube-start`; `just build-minikube`; `just chart-install` | Standalone private development chart with its own PostgreSQL, Valkey and development login. Set reachable engine/catalog endpoints in chart values. [Chart README](../charts/aster/README.md) owns the supported values and OIDC setup for shared deployment. |
 
 The DevSpace stack and standalone Helm chart are alternative installations in
@@ -76,7 +76,7 @@ target authorization. Keep this backend isolated from real data.
 | `ASTER_NOTEBOOK_DIR`, `ASTER_NOTEBOOK_BRANCH` | Git-backed notebook checkout and one configured local branch. |
 | `ASTER_NOTEBOOK_MODE` | Explicit `local` mode keeps owner-checked local notebooks usable alongside contract-team policy. Team/GitHub workspace activation remains separate; existing default restrictions are retained. |
 | `ASTER_ENGINES`, `ASTER_CATALOGS`, `ASTER_DEFAULT_ENGINE`, `ASTER_DEFAULT_CATALOG` | Engine/catalog inventory and defaults; syntax and current capabilities are in [catalogs and compute](catalogs-and-compute.md). |
-| `ASTER_CATALOG_BINDINGS` | Comma-separated `browse_catalog_id;engine_id;native_sql_catalog;unprotected|protected` bindings. The policy field is required. `unprotected` is for isolated development fixtures. A protected Trino query needs the explicit token/CA configuration and enforcing backend policy described in [catalogs and compute](catalogs-and-compute.md); protected metadata and Spark remain closed. The binding alone does not establish per-user data policy. |
+| `ASTER_CATALOG_BINDINGS` | Comma-separated `browse_catalog_id;engine_id;native_sql_catalog;unprotected|protected` bindings. The policy field is required. `unprotected` is for isolated development fixtures. A protected Trino query needs the explicit token/CA configuration or `passthrough` mode and enforcing backend policy described in [catalogs and compute](catalogs-and-compute.md); a protected StarRocks binding uses the session's provider token but its per-user authorization needs Ranger. Protected metadata and Spark remain closed by default; the simulation's explicit `ASTER_ALLOW_PROTECTED_METADATA=1` plus `ASTER_SIM_MODE=1` is the only metadata exception. The binding alone does not establish per-user data policy. |
 | `ASTER_GRANTS` | Development seed in `subject:engine` form; not a substitute for backend per-user data policy. |
 | `ASTER_CONTRACTS_DIR` | Contract files loaded at startup. |
 | `ASTER_CATALOG_ASSETS_DIR` | Optional existing Git checkout for catalog Markdown and images. Empty disables the catalog Docs tab; the path must be persistent and writable by the server user. |
@@ -139,3 +139,74 @@ The TUI uses the older JSON API and sends development identity headers from
 server running in development mode, `cargo run -p aster-tui` connects to
 `ASTER_SERVER` (default `http://127.0.0.1:8080`). It is not an OIDC login
 client; those headers must not be enabled on a public deployment.
+
+## Compute validation gates
+
+- `just starrocks-live-validation` starts one disposable StarRocks all-in-one
+  container on a loopback port, waits for the HTTP SQL API, and runs the ignored
+  `starrocks_http_sql_returns_rows` adapter test. It prints
+  `starrocks-live-validation OK`.
+- `just authentik-passthrough-validation` starts a disposable Authentik and a
+  TLS Trino with JWT authentication, obtains a real Authentik access token, and
+  runs the ignored `authentik_access_token_reaches_trino_policy` adapter test.
+  It prints `authentik-passthrough-validation OK`. This validates the transport
+  and Trino policy, not a production token-exchange design.
+- `tests/live-backends.sh` now includes a StarRocks port-forward and a scalar
+  query through the local server; it still requires the full minikube stack.
+
+## Identity simulation on the dev stack
+
+The `sim` profile exercises the full identity chain: Authentik -> Aster ->
+StarRocks -> Polaris. It is a disposable dev stack with in-memory Polaris
+metastore, inline dev credentials and static RustFS keys; do not reuse it.
+
+```sh
+just build-minikube
+just stack-up sim
+# Loopback only: these services carry development credentials.
+kubectl -n authentik port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 &
+AUTHENTIK_URL=http://127-0-0-1.sslip.io:19000 \
+  AUTHENTIK_BOOTSTRAP_TOKEN=sim-authentik-bootstrap-token \
+  ASTER_OIDC_CLIENT_SECRET=sim-aster-oidc-secret \
+  python3 tests/authentik-sim-setup.py
+```
+
+The sim sets `ASTER_ALLOW_PROTECTED_METADATA=1` together with `ASTER_SIM_MODE=1`:
+a dev-only metadata policy that exposes catalog and engine names to a signed-in
+reader. The server refuses the metadata flag without `ASTER_SIM_MODE=1`. Execution still
+uses `execute_as_verified` and the Authentik token; the flag does not make the
+binding unprotected.
+
+The setup prints Alice's UUID. Patch the server grant with it:
+
+```sh
+kubectl -n aster set env deployment/aster-server \
+  ASTER_GRANTS="alice:starrocks,<alice-uuid>:starrocks"
+kubectl -n aster rollout status deployment/aster-server --timeout=180s
+kubectl -n aster port-forward --address 127.0.0.1 svc/aster-server 8080:80 &
+```
+
+The grant change replaces the pod, so start the Aster forward only after the
+rollout finishes.
+
+Open **exactly** `http://127.0.0.1:8080`, sign in as `alice` /
+`sim-alice-password`, then click the `Compute:` and `Data:` toolbar labels and
+select `starrocks` and `polaris`. Run
+`SELECT sum(totalprice) AS total FROM polaris.sales.orders`. Do not use
+`http://localhost:8080`: the OIDC binding cookie is host-only, the configured
+callback is `127.0.0.1`, and the login then fails with
+`login browser binding missing or invalid`. The scripted login and
+query gate is `tests/aster-sim-login.py`; it needs Playwright and a browser:
+
+```sh
+nix shell --impure --expr 'with import <nixpkgs> {}; [ (python3.withPackages (ps: [ ps.playwright ])) chromium ]' \
+  -c sh -c 'PLAYWRIGHT_CHROMIUM=$(command -v chromium) python tests/aster-sim-login.py'
+```
+
+All hosts resolve `127-0-0-1.sslip.io` to loopback for the browser, while the
+pods use a `hostAliases` entry to the Authentik Service. That keeps one issuer
+URL for the browser, Aster, StarRocks and Polaris. The StarRocks Iceberg
+catalog is created with the internal root OAuth2 credential and then switched
+to `iceberg.catalog.security=jwt`, so the per-query REST calls carry Alice's
+Authentik token. Storage uses the static RustFS dev keys; Polaris vended
+credentials are left disabled.

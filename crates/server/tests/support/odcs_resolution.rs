@@ -46,7 +46,11 @@ impl QueryEngine for NoExecution {
     async fn execute(&self, _: QueryRequest) -> Result<QueryResult> {
         panic!("preview must never execute SQL")
     }
-    async fn execute_as_verified(&self, _: QueryRequest, _: &str) -> Result<QueryResult> {
+    async fn execute_as_verified(
+        &self,
+        _: QueryRequest,
+        _: &EngineIdentity,
+    ) -> Result<QueryResult> {
         panic!("preview must never execute delegated SQL")
     }
 }

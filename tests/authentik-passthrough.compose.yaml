@@ -1,0 +1,61 @@
+# Disposable Authentik + Trino fixture for the credential-passthrough gate.
+# This project is created and removed by tests/authentik-passthrough.py. It is
+# not a standing stack: no host ports other than the loopback ones below.
+services:
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_DB: authentik
+      POSTGRES_USER: authentik
+      POSTGRES_PASSWORD: ${AUTHENTIK_DB_PASSWORD:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U authentik -d authentik"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  authentik-server:
+    image: ${AUTHENTIK_IMAGE:?}
+    command: server
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment: &authentik-env
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?}
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_POSTGRESQL__HOST: postgres
+      AUTHENTIK_POSTGRESQL__USER: authentik
+      AUTHENTIK_POSTGRESQL__NAME: authentik
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_DB_PASSWORD:?}
+      AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD:?}
+      AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN:?}
+      AUTHENTIK_BOOTSTRAP_EMAIL: alice@example.invalid
+      AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+      AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+      AUTHENTIK_LOG_LEVEL: info
+    ports:
+      - 127.0.0.1:${AUTHENTIK_PORT:?}:9000
+
+  authentik-worker:
+    image: ${AUTHENTIK_IMAGE:?}
+    command: worker
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment: *authentik-env
+
+  trino:
+    image: docker.io/trinodb/trino:483@sha256:db58cc93e593a2706553745f276bb119c9810e69918be56ecde088ba7ccb0534
+    user: "0:0"
+    volumes:
+      - ${AUTHENTIK_TRINO_CONFIG_DIR:?}:/etc/trino:ro
+    ports:
+      - 127.0.0.1:${AUTHENTIK_TRINO_PORT:?}:8443

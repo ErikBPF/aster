@@ -27,11 +27,14 @@ pub use catalog::{
     Catalog, CatalogId, ColumnSchema, Namespace, TableDescriptor, TableRef, TableSchema,
 };
 pub use config::{
-    AppConfig, BindingPolicy, CatalogBindingConfig, CatalogConfig, EngineConfig,
+    AppConfig, BindingPolicy, CatalogBindingConfig, CatalogConfig, EngineConfig, EngineCredential,
     TrinoDelegationConfig,
 };
 pub use contract::{for_table, relevant, ContractField, DataContract};
-pub use engine::{Column, EngineId, EngineInfo, QueryEngine, QueryRequest, QueryResult};
+pub use engine::{
+    Column, EngineId, EngineIdentity, EngineInfo, EngineToken, QueryEngine, QueryRequest,
+    QueryResult,
+};
 pub use error::{CoreError, Result};
 pub use grants::{authorize_engine, Grants, InMemoryGrants};
 pub use health::Health;

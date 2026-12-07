@@ -9,10 +9,15 @@ Aster is a Git-backed SQL notebook with a web editor and terminal client.
 It browses catalogs, runs queries through configured engines, records an audit
 trail, and offers personal AI helpers with private notebook chat.
 
-**Current boundary:** Trino and Spark Connect execute real queries; StarRocks,
-Nessie and Unity are stubs. Notebook commits stay in a local Git checkout.
-Configured catalog/engine bindings now restrict application routing, but
-per-user backend data policy, Polaris generic Delta reads and GitHub sync
+**Current boundary:** Trino, Spark Connect and StarRocks execute real queries;
+Nessie and Unity are stubs. StarRocks uses its FE HTTP SQL API and a
+dev-only Basic credential in the local stack. Verified OIDC sessions now keep
+their short-lived provider access token for protected Trino and StarRocks
+passthrough; the generic local profile uses unprotected bindings, while the
+identity simulation uses a protected StarRocks binding and a dev-only metadata
+policy. Notebook commits stay in a local
+Git checkout. Configured catalog/engine bindings restrict application routing,
+but per-user backend data policy, Polaris generic Delta reads and GitHub sync
 remain planned. An opt-in admin-only encrypted shared-model registry exists;
 group grants and ordinary-user shared use remain planned.
 See the [handbook](docs/README.md) for the current behavior and accepted drafts.

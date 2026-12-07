@@ -94,6 +94,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
     let delegation = TrinoDelegationConfig {
         token_file: std::env::var("V3B1B_TRINO_TOKEN_FILE").expect("fixture token file"),
         ca_file: std::env::var("V3B1B_TRINO_CA_FILE").expect("fixture CA file"),
+        passthrough: false,
     };
     let mut engines = EngineRegistry::new();
     engines.register(Arc::new(
@@ -154,6 +155,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
                 endpoint,
                 routing_group: None,
                 delegation: Some(delegation),
+                credential: None,
             }],
             catalogs: vec![CatalogConfig {
                 id: "polaris".into(),

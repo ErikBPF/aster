@@ -111,6 +111,7 @@ fn test_app() -> (Router, Arc<AtomicUsize>) {
                 endpoint: "local".into(),
                 routing_group: None,
                 delegation: None,
+                credential: None,
             }],
             catalogs: vec![CatalogConfig {
                 id: "polaris".into(),
