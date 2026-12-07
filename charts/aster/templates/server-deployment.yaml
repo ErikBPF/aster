@@ -30,6 +30,8 @@ metadata:
     helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 spec:
   replicas: {{ .Values.server.replicas }}
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: aster
@@ -179,11 +181,11 @@ spec:
             - name: ASTER_OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "aster.secretName" . }}
+                  name: {{ .Values.server.identity.clientSecretSecretName | default (include "aster.secretName" .) | quote }}
                   key: oidc_client_secret
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10

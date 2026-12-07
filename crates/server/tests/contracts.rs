@@ -787,6 +787,12 @@ async fn health(world: &mut Contract) {
     world.send(request).await;
 }
 
+#[when(expr = "the readiness endpoint is requested")]
+async fn readiness(world: &mut Contract) {
+    let request = world.get("/readyz");
+    world.send(request).await;
+}
+
 #[when(expr = "the engine inventory is requested")]
 async fn engines(world: &mut Contract) {
     world

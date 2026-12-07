@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "aster-catalogs"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "aster-core",
  "async-trait",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "aster-controller"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "aster-catalogs",
@@ -371,7 +371,7 @@ dependencies = [
 
 [[package]]
 name = "aster-core"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "async-trait",
  "cucumber",
@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "aster-engines"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "apache-spark-connect",
  "apache-spark-connect-core",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "aster-server"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "aster-catalogs",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "aster-tui"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "aster-core",

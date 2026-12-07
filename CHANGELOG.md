@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to Aster are recorded here. The project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
+change configuration and data formats without a migration path.
+
+## [0.1.0-alpha.1] - 2026-12-07
+
+First alpha release.
+
+### Added
+
+- Git-backed SQL notebooks with a browser workspace, terminal client, notebook
+  ownership, revision history and optional team Git workspaces.
+- Query engines: Trino (service token or verified provider passthrough), Spark
+  Connect, and StarRocks over the FE HTTP SQL API.
+- Metadata catalogs: Polaris with protected/unprotected bindings, contract
+  intake and compiled catalog projection.
+- OIDC login with verified-session token passthrough to protected engines, and a
+  development-only identity seam for private clusters.
+- Helm chart with in-chart PostgreSQL and Valkey, notebook and catalog-asset
+  PVCs, optional Ingress, NetworkPolicy, ServiceMonitor, and generated or
+  existing Secrets.
+- Prometheus metrics on a separate listener, OTLP trace export, request and
+  query audit.
+- Independent Authentik simulation covering Aster -> StarRocks -> Polaris.
+
+### Known limitations
+
+See [the alpha release notes](docs/releases/v0.1.0-alpha.1.md#known-limitations).
+The notable ones: one server replica, server-only monitoring, development
+identity by default, and `helm uninstall` deleting chart-created PVCs.

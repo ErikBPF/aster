@@ -1,8 +1,10 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- /* Server pods only. The bundled Postgres and Valkey keep their upstream
+       defaults and need their own policies before this is a namespace default-deny. */}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ .Release.Name }}-default-deny
+  name: {{ .Release.Name }}-server
   labels:
     app.kubernetes.io/name: aster
     app.kubernetes.io/instance: {{ .Release.Name }}

@@ -87,7 +87,7 @@ check "no tracked *.secrets.json" \
   bash -c '! git ls-files -z | tr "\0" "\n" | grep -q "\.secrets\.json$"'
 check "no tracked .env file" bash -c '! git ls-files -z | tr "\0" "\n" | grep -qE "(^|/)\.env$"'
 check "values.yaml carries no credential keys" \
-  bash -c '! grep -Eq "client_secret|api_key|password" charts/aster/values.yaml'
+  bash -c '! sed "s/#.*//" charts/aster/values.yaml | grep -Eq "client_secret|api_key|password"'
 check ".gitignore covers local secrets" bash -c 'grep -q "\*.secrets.json" .gitignore && grep -q "^\.env$" .gitignore'
 
 if [ "$failures" -ne 0 ]; then

@@ -4,11 +4,12 @@ description: |
   Git-backed SQL notebooks: API server, browser UI, terminal client and the
   metadata reconcile controller.
 type: application
-version: 0.1.0
-appVersion: "0.0.1"
-homepage: https://github.com/ErikBPF/aster
+version: 0.1.0-alpha.1
+appVersion: "0.1.0-alpha.1"
+home: https://github.com/ErikBPF/aster
 sources:
   - https://github.com/ErikBPF/aster
+kubeVersion: ">=1.27.0-0"
 dependencies:
   # A dedicated instance per decision D18: session state is not shared with
   # another application's cache.

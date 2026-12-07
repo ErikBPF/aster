@@ -1,21 +1,40 @@
 # Operate and recover Aster
 
-Start with `GET /healthz`, `just compose-logs` for Compose, or
-`just stack-status` and namespace pod logs for the local minikube stack.
-`ASTER_METRICS_BIND` serves `/metrics` on a separate listener. A healthy Aster
-server does not prove Trino, Spark, Polaris or a model endpoint is healthy;
-check `/api/engines` and `/api/catalogs`, then run the corresponding live
-fixture check. `tests/live-backends.sh` checks independent Trino and Spark
-queries, app grant denial and audit, but not shared Iceberg or Delta.
+Start with `GET /healthz` (liveness) and `GET /readyz` (metadata and session
+stores), `just compose-logs` for Compose, or `just stack-status` and namespace
+pod logs for the local minikube stack. `ASTER_METRICS_BIND` serves `/metrics` on
+a separate listener. A healthy Aster server does not prove Trino, Spark, Polaris
+or a model endpoint is healthy; check `/api/engines` and `/api/catalogs`, then
+run the corresponding live fixture check. `tests/live-backends.sh` checks
+independent Trino and Spark queries, app grant denial and audit, but not shared
+Iceberg or Delta.
+
+## Monitoring
+
+- `GET /healthz` is a shallow liveness check. `GET /readyz` queries the
+  metadata store and the session store and returns 503 when either fails; the
+  Helm chart uses it for readiness.
+- `ASTER_METRICS_BIND` (default `0.0.0.0:9090`) serves `/metrics`. The chart
+  exposes it as the named `metrics` port on the Server Service.
+- The chart renders a ServiceMonitor when
+  `metrics.serviceMonitor.enabled=true`. It requires the Prometheus Operator
+  CRDs; set `metrics.serviceMonitor.labels` to the selector your Prometheus
+  uses. Render checks cover this branch in `just chart-lint`.
+- Metrics are request counters and latency labelled by HTTP method, matched
+  route and status. They do not carry subjects, SQL, notebooks or tokens.
+- The controller, bundled PostgreSQL and Valkey have no metrics or probes in
+  this alpha; use pod status and logs. Enabling `networkPolicy` without
+  `networkPolicy.metricsNamespaces` fails at chart render time.
 
 ## Preserve state before replacement
 
 | Data | Backup and restore boundary |
 |---|---|
-| Notebook checkout | Copy `ASTER_NOTEBOOK_DIR` and its actual Git administrative directory (a linked worktree's `.git` is a pointer), including `aster.source`, with ownership and permissions. Verify `git fsck`, `git status` and a known revision after restore. Aster's DevSpace stack mounts `emptyDir`; replacing its server pod loses the checkout unless it is restored. The Helm chart enables a notebook PVC by default; Compose uses a named volume. |
-| Metadata PostgreSQL | Back up and restore the database with PostgreSQL tooling. It contains grants, audit, notebook owner/revision records, personal helper registrations, opt-in encrypted shared registrations and default chat history. Treat the backup as a credential-bearing artifact; preserve the separate shared-model keyset too. |
+| Notebook checkout | Copy `ASTER_NOTEBOOK_DIR` and its actual Git administrative directory (a linked worktree's `.git` is a pointer), including `aster.source`, with ownership and permissions. Verify `git fsck`, `git status` and a known revision after restore. Aster's DevSpace stack mounts `emptyDir`; replacing its server pod loses the checkout unless it is restored. The Helm chart mounts `<release>-notebooks` (2Gi by default) and Compose uses a named volume. `helm uninstall` deletes the chart claim. |
+| Metadata PostgreSQL | Back up and restore the database with PostgreSQL tooling. It contains grants, audit, notebook owner/revision records, personal helper registrations, opt-in encrypted shared registrations and default chat history. Treat the backup as a credential-bearing artifact; preserve the separate shared-model keyset too. In the Helm chart the in-chart instance stores data in `<release>-postgres`; dump it before `helm uninstall`. |
 | Dedicated conversation PostgreSQL | Back up separately when configured. Switching `ASTER_CONVERSATION_DATABASE_URL` does not migrate history automatically; retain the old database until a verified copy/recovery is complete. |
 | Valkey | Contains sessions, OIDC handshakes and working state. A verified session may also carry the provider access token used for engine passthrough; the record retains it and Aster filters it on expiry, so treat Valkey as secret material: keep its URL and credentials out of logs and limit network access. Losing it signs users out and loses working position; it does not erase Git notebooks or PostgreSQL conversations. |
+| Catalog assets | Preserve the catalog Markdown/image checkout; the Helm chart stores it in `<release>-catalog-assets`. |
 | Data contracts | Preserve the configured files or source repository; Aster reloads them only on server startup. |
 
 Stop writes while taking or restoring a notebook checkout snapshot. Check a
@@ -51,7 +70,16 @@ Check the expected HEAD and read a known notebook before reopening access.
 For Compose metadata, `podman compose exec -T postgres pg_dump -U aster -d aster
 -Fc > metadata.dump` creates a database archive under the current umask;
 restore it into a new empty database during maintenance, then verify the app
-against it. Dedicated chat PostgreSQL needs its own dump and restore.
+against it. Dedicated chat PostgreSQL needs its own dump and restore. For the
+Helm chart:
+
+```sh
+kubectl -n aster exec -T deployment/aster-postgres -- \
+  pg_dump -U aster -d aster -Fc > metadata.dump
+```
+
+The chart-generated Secret is deleted with the release, so record the
+`postgres_password` (or use `secrets.existingSecret`) before a reinstall.
 
 ## Upgrade and rollback
 
@@ -62,6 +90,11 @@ and PostgreSQL before replacing the server. The server and controller apply
 idempotent metadata scripts at startup; the dedicated chat database receives
 only its conversation schema. Check migration errors and readiness before
 reopening writes.
+
+The Helm chart uses `Recreate` for the server and PostgreSQL because both mount
+single-writer claims; a rolling update would deadlock. Readiness checks the
+metadata and session stores, so a failed dependency makes the pod unready
+instead of silently serving errors.
 
 To roll back application code, restore the previous image while retaining
 database and notebook backups. There is no automatic destructive

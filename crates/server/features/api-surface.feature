@@ -5,10 +5,14 @@ Feature: Server API surface
   The server reports readiness and the registered plugin inventory so callers
   can discover engines and catalogs before running anything.
 
-  Scenario: Health endpoint reports readiness
+  Scenario: Liveness endpoint answers
     When the health endpoint is requested
     Then the response status is 200
     And the body is "ok"
+
+  Scenario: Readiness checks the metadata and session stores
+    When the readiness endpoint is requested
+    Then the response status is 200
 
   Scenario: Engines are listed with kind, endpoint and health
     When the engine inventory is requested

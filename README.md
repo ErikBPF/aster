@@ -9,6 +9,13 @@ Aster is a Git-backed SQL notebook with a web editor and terminal client.
 It browses catalogs, runs queries through configured engines, records an audit
 trail, and offers personal AI helpers with private notebook chat.
 
+**Release:** [0.1.0-alpha.1](docs/releases/v0.1.0-alpha.1.md) is the first alpha.
+It ships the Helm chart with PostgreSQL, Valkey, notebook and catalog-asset
+persistence, Prometheus metrics and an opt-in ServiceMonitor. Read the alpha
+limitations before installing; the [chart README](charts/aster/README.md) owns
+the deployment contract and [operations](docs/operations.md) owns monitoring and
+backup.
+
 **Current boundary:** Trino, Spark Connect and StarRocks execute real queries;
 Nessie and Unity are stubs. StarRocks uses its FE HTTP SQL API and a
 dev-only Basic credential in the local stack. Verified OIDC sessions now keep
