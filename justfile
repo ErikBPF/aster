@@ -330,6 +330,8 @@ chart-diff:
 chart-install: require-minikube
     #!/usr/bin/env bash
     set -euo pipefail
+    helm repo add valkey https://valkey.io/valkey-helm/ --force-update >/dev/null
+    helm dependency build {{chart}}
     helm upgrade --install aster {{chart}} --namespace aster --create-namespace \
       --kube-context {{quote(kube_context)}} --wait --timeout 5m
 

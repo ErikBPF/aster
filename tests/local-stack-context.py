@@ -85,7 +85,14 @@ elif name in {{"devspace", "helm"}}:
         return result, operations
 
     def assert_bound(self, operations, context, profile="local"):
-        clients = [entry for entry in operations if entry["tool"] in ("devspace", "helm", "kubectl")]
+        # Helm repo/dependency/lint commands never contact the cluster.
+        offline_helm = (["repo"], ["dependency"], ["lint"], ["package"], ["template"])
+        clients = [
+            entry
+            for entry in operations
+            if entry["tool"] in ("devspace", "kubectl")
+            or (entry["tool"] == "helm" and entry["args"][:1] not in offline_helm)
+        ]
         self.assertTrue(clients, "positive control must dispatch a cluster client")
         for entry in clients:
             args = entry["args"]

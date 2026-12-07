@@ -14,6 +14,18 @@ Feature: Server API surface
     When the readiness endpoint is requested
     Then the response status is 200
 
+  Scenario: Readiness fails when the metadata store is unavailable
+    Given the metadata store is unavailable
+    When the readiness endpoint is requested
+    Then the response status is 503
+    And the liveness endpoint still answers 200
+
+  Scenario: Readiness fails when the session store is unavailable
+    Given the session store is unavailable
+    When the readiness endpoint is requested
+    Then the response status is 503
+    And the liveness endpoint still answers 200
+
   Scenario: Engines are listed with kind, endpoint and health
     When the engine inventory is requested
     Then each engine reports id, kind, endpoint and health
