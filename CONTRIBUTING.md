@@ -81,8 +81,9 @@ just release-check      # ci + dist/aster-<version>.tgz
 ```
 
 Images come from any public registry. `charts/aster/values.yaml` defaults to the
-`aster-server:local` image `just build-minikube` side-loads into minikube; pin a
-digest for a release.
+published Docker Hub image `docker.io/erikbogado/aster:v<version>`; `just chart-install`
+overrides it to the `aster-server:local` image `just build-minikube` side-loads into
+minikube. Pin a digest for a release.
 
 ## Release
 
@@ -91,8 +92,10 @@ digest for a release.
 2. Add the `CHANGELOG.md` section and `docs/releases/<version>.md` with scope,
    install, monitoring, persistence and known limitations.
 3. Run `just release-check` on a clean checkout.
-4. Commit, tag `v<version>`, build and push the server image, attach
-   `dist/aster-<version>.tgz` to the release.
+4. Commit, tag `v<version>`, push the tag, and attach `dist/aster-<version>.tgz` to the
+   GitHub release. The release workflow publishes `docker.io/erikbogado/aster:<tag>`
+   (using repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`) and pushes the
+   Helm chart to `oci://ghcr.io/erikbpf/charts` for Artifact Hub indexing.
 5. Record the image digest in the release notes. Never reuse a tag.
 
 ## Change flow

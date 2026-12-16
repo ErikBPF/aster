@@ -1,13 +1,14 @@
 # Defaults are intentional placeholders: `just chart-lint` renders them, and a
-# default install needs only the side-loaded Aster image, not a private registry
+# default install uses the published Docker Hub image without a private registry
 # or external secret store. Credentials are never values: the chart generates
 # them at install time and keeps them in the Secret below, or reads an existing one.
 
 image:
-  # Any registry/repository. The default is the image `just build-minikube`
-  # builds and side-loads, so a minikube install needs no registry at all.
-  repository: aster-server
-  tag: local
+  # Published Docker Hub image; override the repository/tag or set a digest for
+  # local or private builds. `just chart-install` overrides this to the locally
+  # side-loaded `aster-server:local` image for minikube.
+  repository: docker.io/erikbogado/aster
+  tag: "v0.1.0-alpha.1"
   # Optional immutable digest; when set it wins over the tag.
   digest: ""
   pullPolicy: IfNotPresent

@@ -37,6 +37,12 @@ Feature: Repository conventions and starting setup
     And the values schema exposes a configurable image repository and accepts an immutable digest
     And the chart names no private registry
 
+  Scenario: Published release artifacts declare their defaults
+    Then the chart defaults to the Docker Hub image tagged for its version
+    And the release workflow publishes that image and the OCI Helm chart on version tags
+    And the chart carries Artifact Hub metadata
+    And the local chart install overrides the image with the side-loaded local tag
+
   Scenario: Secrets never reach the repository or the values file
     Then no tracked *.secrets.json or .env file exists
     And the chart takes secrets from a Secret rather than values

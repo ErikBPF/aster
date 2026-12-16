@@ -10,9 +10,20 @@ Release `0.1.0-alpha.1` targets Kubernetes 1.27 or newer.
 
 ## Install and open
 
-`just build-minikube` builds `aster-server:local` and side-loads it into the
-cluster's containerd, and the chart's image default points at exactly that, so
-a local install needs no registry:
+The published chart defaults to the Docker Hub image
+`docker.io/erikbogado/aster:v0.1.0-alpha.1` and is available from the OCI chart
+repository used by Artifact Hub:
+
+```sh
+helm upgrade --install aster oci://ghcr.io/erikbpf/charts/aster \
+  --version 0.1.0-alpha.1 --namespace aster --create-namespace
+kubectl -n aster port-forward --address 127.0.0.1 svc/aster-server 8080:80
+```
+
+For local development, `just build-minikube` builds `aster-server:local` and
+side-loads it into the cluster's containerd; `just chart-install` installs the
+local chart with an explicit image override, so a local install needs no
+registry:
 
 ```sh
 just minikube-start
@@ -82,7 +93,7 @@ endpoints are placeholders until you supply reachable services.
 
 | Value | Default and why |
 |---|---|
-| `image.repository` / `tag` / `digest` | `aster-server` / `local` / `""`. Any registry works; `digest` wins over the tag when set |
+| `image.repository` / `tag` / `digest` | `docker.io/erikbogado/aster` / `v0.1.0-alpha.1` / `""` (published image; `just chart-install` overrides to `aster-server:local`). `digest` wins over the tag when set |
 | `imagePullSecrets` | `[]`; applied to the server and controller only |
 | `postgres.enabled` | `true`. Set `false` only with `database.host` and `secrets.existingSecret` |
 | `postgres.persistence.*` | `enabled: true`, `1Gi`, cluster default class |
@@ -121,6 +132,17 @@ just chart-package     # dist/aster-0.1.0-alpha.1.tgz
 ServiceMonitor, NetworkPolicy, persistence off, external database, and existing
 Secret, and asserts the unsupported combinations fail.
 
+## Release publishing
+
+Pushing a `v<version>` tag runs `.github/workflows/release.yml`. The workflow
+requires repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, publishes
+`docker.io/erikbogado/aster:<tag>` and `:latest`, packages the chart and pushes
+it to `oci://ghcr.io/erikbpf/charts`. Register that OCI repository once in
+Artifact Hub to list it; the chart annotations supply its metadata. After the
+first publication, add `artifacthub-repo.yml` with the repository ID and push
+it as the OCI `artifacthub.io` artifact to claim ownership. The chart `version`
+and `appVersion` must match the tag without the leading `v`.
+
 ## Known limitations
 
 - One server replica and one notebook writer.
@@ -137,5 +159,5 @@ Secret, and asserts the unsupported combinations fail.
   `restricted` Pod Security namespace. Its data lives at the claim root by
   default; set `postgres.persistence.subPath` for a CSI volume with
   `lost+found`, and move existing data into that subdirectory before upgrading.
-- No published image or signed chart; build the image from the tag and package
-  the chart with `just chart-package`.
+- Images and charts are unsigned and built for `linux/amd64`; pin the image
+  digest and verify provenance for shared deployments.

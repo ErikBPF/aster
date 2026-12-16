@@ -24,6 +24,8 @@ First alpha release.
 - Prometheus metrics on a separate listener, OTLP trace export, request and
   query audit.
 - Independent Authentik simulation covering Aster -> StarRocks -> Polaris.
+- Release workflow publishing the Docker Hub image and the OCI Helm chart for
+  Artifact Hub, with Artifact Hub chart metadata.
 
 ### Known limitations
 

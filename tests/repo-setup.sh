@@ -81,6 +81,33 @@ check "the chart names no private registry" \
   bash -c '! grep -qiE "harbor" charts/aster/values.yaml charts/aster/values.schema.json charts/aster/templates/*.yaml'
 check "the values schema accepts an immutable digest" \
   contains charts/aster/values.schema.json 'sha256:\[0-9a-f\]\{64\}'
+check "the chart defaults to the Docker Hub image for its version" \
+  bash -c '
+    set -euo pipefail
+    version=$(sed -n "s/^version:[[:space:]]*//p" charts/aster/Chart.yaml | tr -d "\"")
+    grep -Eq "^[[:space:]]+repository: docker.io/erikbogado/aster$" charts/aster/values.yaml
+    grep -Eq "^[[:space:]]+tag:[[:space:]]*\"?v${version}\"?$" charts/aster/values.yaml
+  '
+check "the local chart install overrides the published image" \
+  bash -c 'grep -q "image.repository=aster-server" justfile && grep -q "image.tag=local" justfile'
+check "the release workflow publishes image and OCI chart on version tags" \
+  bash -c '
+    set -euo pipefail
+    grep -Fq "v*" .github/workflows/release.yml
+    grep -Fq "docker.io/erikbogado/aster" .github/workflows/release.yml
+    grep -Fq "secrets.DOCKERHUB_USERNAME" .github/workflows/release.yml
+    grep -Fq "secrets.DOCKERHUB_TOKEN" .github/workflows/release.yml
+    grep -Fq "helm push dist/aster-*.tgz oci://ghcr.io/erikbpf/charts" .github/workflows/release.yml
+    ! grep -Eq "uses:.*@(v|main|master)" .github/workflows/release.yml
+  '
+check "the chart carries Artifact Hub metadata" \
+  contains charts/aster/Chart.yaml 'artifacthub.io/category: data-processing'
+check "the chart carries an Artifact Hub license" \
+  contains charts/aster/Chart.yaml 'artifacthub.io/license: Apache-2.0'
+check "the chart carries Artifact Hub pre-release metadata" \
+  contains charts/aster/Chart.yaml 'artifacthub.io/prerelease: "true"'
+check "the chart carries Artifact Hub links" \
+  contains charts/aster/Chart.yaml 'artifacthub.io/links:'
 
 # --- secrets -----------------------------------------------------------------
 check "no tracked *.secrets.json" \
