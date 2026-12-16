@@ -88,6 +88,8 @@ spec:
             {{- end }}
             - name: ASTER_BIND
               value: {{ .Values.server.bind | quote }}
+            - name: ASTER_BASE_PATH
+              value: {{ .Values.server.basePath | quote }}
             - name: ASTER_NOTEBOOK_DIR
               value: {{ .Values.server.notebookDir | quote }}
             - name: ASTER_NOTEBOOK_BRANCH
@@ -185,13 +187,13 @@ spec:
                   key: oidc_client_secret
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: "{{ .Values.server.basePath }}/readyz"
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: "{{ .Values.server.basePath }}/healthz"
               port: http
             initialDelaySeconds: 10
             periodSeconds: 20

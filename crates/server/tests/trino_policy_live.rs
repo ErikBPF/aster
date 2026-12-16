@@ -149,6 +149,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         personal_models_enabled: true,
         config: AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![EngineConfig {
                 id: "trino-protected".into(),
                 kind: "trino".into(),

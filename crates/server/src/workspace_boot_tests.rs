@@ -6,6 +6,7 @@ async fn workspace_opt_in_requires_complete_authority_and_storage() {
     if let Ok(enabled) = std::env::var("ASTER_WORKSPACE_BOOT_CASE") {
         let result = crate::build_state(AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![],
             catalog_bindings: vec![],
@@ -108,6 +109,7 @@ async fn postgres_workspace_opt_in() {
     }
     let config = AppConfig {
         bind: String::new(),
+        base_path: String::new(),
         engines: vec![],
         catalogs: vec![],
         catalog_bindings: vec![],

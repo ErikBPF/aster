@@ -465,6 +465,7 @@ mod tests {
         let state = AppState {
             config: core::AppConfig {
                 bind: String::new(),
+                base_path: String::new(),
                 engines: vec![core::EngineConfig {
                     id: "spark-protected".into(),
                     kind: "spark".into(),

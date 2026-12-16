@@ -427,6 +427,7 @@ impl Contract {
 
         let config = AppConfig {
             bind: "127.0.0.1:0".into(),
+            base_path: String::new(),
             engines: vec![EngineConfig {
                 id: id.clone(),
                 kind: "stub".into(),

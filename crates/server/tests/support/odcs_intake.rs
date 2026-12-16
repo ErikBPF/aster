@@ -52,6 +52,7 @@ pub async fn namespace_checks(mode: &str) {
         personal_models_enabled: true,
         config: AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![EngineConfig {
                 id: "fixture".into(),
                 kind: "mock".into(),

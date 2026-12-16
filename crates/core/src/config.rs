@@ -122,6 +122,11 @@ pub struct AppConfig {
     pub catalog_bindings: Vec<CatalogBindingConfig>,
     pub default_engine: Option<String>,
     pub default_catalog: Option<String>,
+    /// Gateway sub-path this server is mounted at (for example `/aster`).
+    /// Empty serves at the root. A path-preserving proxy needs it so routes
+    /// and generated links match the prefix.
+    #[serde(default)]
+    pub base_path: String,
 }
 
 impl std::fmt::Debug for AppConfig {
@@ -133,6 +138,7 @@ impl std::fmt::Debug for AppConfig {
             .field("catalog_bindings", &self.catalog_bindings)
             .field("default_engine", &self.default_engine)
             .field("default_catalog", &self.default_catalog)
+            .field("base_path", &self.base_path)
             .finish()
     }
 }
@@ -205,6 +211,7 @@ impl AppConfig {
             catalog_bindings,
             default_engine,
             default_catalog,
+            base_path: normalize_base_path(&std::env::var("ASTER_BASE_PATH").unwrap_or_default())?,
         };
         config.validate_catalog_bindings()?;
         Ok(config)
@@ -303,6 +310,28 @@ impl AppConfig {
         }
         Ok(())
     }
+}
+
+/// Normalize `ASTER_BASE_PATH` into a mount prefix: exactly one leading `/`,
+/// no trailing `/`, and no whitespace, `..`, `?` or `#`. Empty (and bare `/`)
+/// mean the server serves at the root.
+fn normalize_base_path(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+    {
+        return Err(CoreError::Invalid("invalid ASTER_BASE_PATH".into()));
+    }
+    let stripped = trimmed.trim_matches('/');
+    if stripped.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("/{stripped}"))
 }
 
 fn field(value: Option<&&str>) -> Option<String> {
@@ -515,6 +544,7 @@ mod tests {
         }
         let mut config = AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines,
             catalogs: vec![CatalogConfig {
                 id: "lake".into(),
@@ -590,6 +620,7 @@ mod tests {
         }
         let mut config = AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: parse_engines("sr;starrocks;http://starrocks:8030;;root:secret").unwrap(),
             catalogs: vec![],
             catalog_bindings: vec![],
@@ -622,6 +653,7 @@ mod tests {
         assert!(parse_catalog_bindings("lake-a;trino-a;iceberg;unsafe").is_err());
         let mut config = AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![EngineConfig {
                 id: "trino-a".into(),
                 kind: "trino".into(),
@@ -655,6 +687,7 @@ mod tests {
     fn mixed_protected_and_unprotected_bindings_are_rejected_even_with_different_endpoints() {
         let mut config = AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![
                 EngineConfig {
                     id: "engine-a".into(),
@@ -716,6 +749,7 @@ mod tests {
         };
         let config = AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![catalog.clone()],
             catalog_bindings: vec![],
@@ -728,6 +762,19 @@ mod tests {
                 !rendered.contains("credential-secret"),
                 "credential leaked in Debug"
             );
+        }
+    }
+
+    #[test]
+    fn base_path_is_normalized_and_malformed_values_are_refused() {
+        assert_eq!(normalize_base_path("").unwrap(), "");
+        assert_eq!(normalize_base_path("/").unwrap(), "");
+        assert_eq!(normalize_base_path("aster").unwrap(), "/aster");
+        assert_eq!(normalize_base_path("/aster").unwrap(), "/aster");
+        assert_eq!(normalize_base_path("/aster/").unwrap(), "/aster");
+        assert_eq!(normalize_base_path("//a/b//").unwrap(), "/a/b");
+        for bad in ["/a b", "/a/../b", "/a?x", "/a#b", "/a\nb"] {
+            assert!(normalize_base_path(bad).is_err(), "accepted {bad}");
         }
     }
 }

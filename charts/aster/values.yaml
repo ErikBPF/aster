@@ -72,6 +72,9 @@ server:
   # the notebook PVC is ReadWriteOnce. A second replica refuses to start.
   replicas: 1
   bind: 0.0.0.0:8080
+  # Gateway sub-path this app is mounted at (for example /aster) when a
+  # path-preserving proxy forwards the prefix. Empty serves at the root.
+  basePath: ""
   notebookDir: /data/notebooks
   notebookBranch: session
   contractsDir: /etc/aster/contracts
@@ -149,6 +152,9 @@ ingress:
   enabled: false
   className: ""
   host: aster.local
+  # Path prefix the Ingress serves. Set it to the same prefix as server.basePath when a
+  # path-preserving proxy forwards the prefix unchanged.
+  path: /
   annotations: {}
   # Standard Ingress TLS blocks, for example:
   #   - secretName: aster-tls

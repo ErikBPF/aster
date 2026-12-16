@@ -314,6 +314,10 @@
           "type": "string",
           "pattern": "^[^:]+:[0-9]{1,5}$"
         },
+        "basePath": {
+          "type": "string",
+          "pattern": "^(|/[^/?# ]+)$"
+        },
         "grants": {
           "type": "string"
         }
@@ -361,6 +365,9 @@
           "type": "string"
         },
         "host": {
+          "type": "string"
+        },
+        "path": {
           "type": "string"
         },
         "annotations": {

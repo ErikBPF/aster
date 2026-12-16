@@ -160,6 +160,7 @@ fn fixture_with_sessions(
         personal_models_enabled: true,
         config: AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![EngineConfig {
                 id: "shared".into(),
                 kind: "mock".into(),
