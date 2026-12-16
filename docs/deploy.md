@@ -24,6 +24,8 @@ also pass their selected context explicitly. `just chart-uninstall` succeeds
 when the release is already absent and reports other Helm failures.
 `just local-stack-context-check` checks these recipe boundaries with fake clients;
 it does not start a cluster or establish native-client runtime behavior.
+`just getting-started-check` checks the `just getting-started` phase order and
+failure propagation with stubbed phases.
 Inspect state before removing volumes or deleting the minikube profile.
 For the DevSpace stack, `kubectl -n aster port-forward svc/aster-server 8080:80`
 exposes the UI on the workstation's loopback interface. Compose binds its API,

@@ -52,8 +52,8 @@ just getting-started
    initialization and Aster.
 2. `just sim-setup` creates the Authentik client/user and patches Alice's
    engine grant.
-3. `just sim-e2e` runs the real Authentik browser login and the
-   StarRocks -> Polaris query, then exits.
+3. `just sim-e2e` starts temporary recipe-owned loopback forwards, runs the
+   real Authentik browser login and the StarRocks -> Polaris query, then exits.
 
 The stack stays running after the command. To use the browser interactively,
 run `just sim-tunnel` and open `http://127.0.0.1:8080`.
@@ -182,9 +182,10 @@ just sim-e2e
 ```
 
 This runs `tests/aster-sim-login.py` with the Playwright/Chromium packages from
-`devenv`. It reuses active `just sim-tunnel` forwards when they answer, or
-starts temporary loopback forwards and removes them on exit. It signs in to
-Authentik as Alice and posts the same StarRocks/Polaris query from the
+`devenv`. It starts its own temporary loopback forwards for the selected
+context and removes them on exit; if ports `8080` or `19000` are already in use
+(for example by `just sim-tunnel`), it fails before running the gate. It signs
+in to Authentik as Alice and posts the same StarRocks/Polaris query from the
 authenticated browser context. It prints the JSON response with
 `rows: [[15000]]`, writes a screenshot to `/tmp/aster-sim-ui.png`, and ends with
 `aster-sim-login OK`.
@@ -208,7 +209,7 @@ authenticated browser context. It prints the JSON response with
 | Browser cannot resolve the issuer | Verify `getent hosts 127-0-0-1.sslip.io` returns `127.0.0.1`; add that hosts entry if the network has no wildcard DNS. |
 | StarRocks FE exits with `Free capacity left for meta dir ... is less than 5GB` | Free space on the minikube storage filesystem (or lower the StarRocks metadata headroom only in the disposable manifest); the example expects at least 5 GiB free. |
 | StarRocks BE loops with `fork: Resource temporarily unavailable` | Under rootless Podman the minikube container may hit a low pids limit; raise it with `podman update --pids-limit=-1 aster` and restart the StarRocks pod. |
-| `authentik-sim-setup` cannot connect | Wait for `kubectl -n authentik get pods` to show `authentik-server` Ready, and make sure port `19000` is not already forwarded by another process when `just sim-setup` starts. |
+| `authentik-sim-setup` or `sim-e2e` cannot connect | Wait for `kubectl -n authentik get pods` to show `authentik-server` Ready, and stop any existing forward on ports `8080` or `19000` (`just sim-tunnel` or another tool) before `just sim-setup` / `just sim-e2e`; both recipes require their own forwards. |
 | `just stack-up sim` refuses the context | The recipes require `kubectl config current-context` to equal `ASTER_KUBE_CONTEXT` (default `aster`). Run `just use-minikube` after `just minikube-start`, or set `ASTER_KUBE_CONTEXT` to the intended local context. |
 
 For the underlying configuration and security boundaries, see

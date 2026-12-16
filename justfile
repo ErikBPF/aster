@@ -83,6 +83,12 @@ local-stack-context-check:
     set -euo pipefail
     python3 -B tests/local-stack-context.py
 
+# Binding for features/getting-started.feature; no cluster or containers run.
+getting-started-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 -B tests/getting-started.py
+
 # Binding for docs/provider-matrix.md: every port is classified there and every
 # selection site refuses an unknown provider name.
 providers-check:
@@ -90,8 +96,8 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check chart-lint
-    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + chart)"
+ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-lint
+    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
 release-check: ci chart-package
@@ -523,29 +529,28 @@ sim-setup: require-minikube
         rm -rf "$work"
     }
     trap cleanup EXIT
-    if ! curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
-        kubectl --context {{quote(kube_context)}} -n authentik \
-            port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 \
-            >"$work/authentik-forward.log" 2>&1 &
-        forward_pid=$!
-        ready=0
-        for _ in $(seq 1 60); do
-            if curl -sf --max-time 3 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
-                ready=1
-                break
-            fi
-            if ! kill -0 "$forward_pid" 2>/dev/null; then
-                cat "$work/authentik-forward.log" >&2
-                echo "Authentik port-forward exited before becoming ready" >&2
-                exit 1
-            fi
-            sleep 1
-        done
-        if [ "$ready" -ne 1 ]; then
+    kubectl --context {{quote(kube_context)}} -n authentik \
+        port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 \
+        >"$work/authentik-forward.log" 2>&1 &
+    forward_pid=$!
+    ready=0
+    for _ in $(seq 1 60); do
+        if ! kill -0 "$forward_pid" 2>/dev/null; then
             cat "$work/authentik-forward.log" >&2
-            echo "timed out waiting for the Authentik port-forward" >&2
+            echo "Authentik port-forward exited before becoming ready (is 127.0.0.1:19000 already in use?)" >&2
             exit 1
         fi
+        if grep -q '^Forwarding from ' "$work/authentik-forward.log" \
+            && curl -sf --max-time 3 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
+            ready=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$ready" -ne 1 ]; then
+        cat "$work/authentik-forward.log" >&2
+        echo "timed out waiting for the Authentik port-forward (is 127.0.0.1:19000 already in use?)" >&2
+        exit 1
     fi
     output=$(
         cd {{quote(root)}}
@@ -588,9 +593,8 @@ sim-tunnel: require-minikube
     echo "Aster UI: http://127.0.0.1:8080 ; Authentik issuer: http://127-0-0-1.sslip.io:19000"
     wait -n "${pids[@]}"
 
-# Real Authentik browser login plus StarRocks -> Polaris query. Starts temporary
-# loopback forwards when none are already responding (for example when
-# `just sim-tunnel` is not running).
+# Real Authentik browser login plus StarRocks -> Polaris query. Uses temporary
+# recipe-owned loopback forwards and fails if either port is already in use.
 sim-e2e: require-minikube
     #!/usr/bin/env bash
     set -euo pipefail
@@ -604,18 +608,14 @@ sim-e2e: require-minikube
         rm -rf "$work"
     }
     trap cleanup EXIT INT TERM
-    if ! curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
-        kubectl --context {{quote(kube_context)}} -n authentik \
-            port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 \
-            >"$work/authentik-forward.log" 2>&1 &
-        pids+=("$!")
-    fi
-    if ! curl -sf --max-time 2 http://127.0.0.1:8080/login >/dev/null 2>&1; then
-        kubectl --context {{quote(kube_context)}} -n aster \
-            port-forward --address 127.0.0.1 svc/aster-server 8080:80 \
-            >"$work/aster-forward.log" 2>&1 &
-        pids+=("$!")
-    fi
+    kubectl --context {{quote(kube_context)}} -n authentik \
+        port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 \
+        >"$work/authentik-forward.log" 2>&1 &
+    pids+=("$!")
+    kubectl --context {{quote(kube_context)}} -n aster \
+        port-forward --address 127.0.0.1 svc/aster-server 8080:80 \
+        >"$work/aster-forward.log" 2>&1 &
+    pids+=("$!")
     ready=0
     for _ in $(seq 1 60); do
         failed=0
@@ -625,7 +625,9 @@ sim-e2e: require-minikube
         if [ "$failed" -ne 0 ]; then
             break
         fi
-        if curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1 \
+        if grep -q '^Forwarding from ' "$work/authentik-forward.log" \
+            && grep -q '^Forwarding from ' "$work/aster-forward.log" \
+            && curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1 \
             && curl -sf --max-time 2 http://127.0.0.1:8080/login >/dev/null 2>&1; then
             ready=1
             break
@@ -636,7 +638,7 @@ sim-e2e: require-minikube
         for log in "$work"/*.log; do
             if [ -f "$log" ]; then cat "$log" >&2; fi
         done
-        echo "timed out waiting for loopback forwards on 127.0.0.1:8080 and :19000" >&2
+        echo "timed out waiting for recipe-owned loopback forwards on 127.0.0.1:8080 and :19000 (ports must be free)" >&2
         exit 1
     fi
     cd {{quote(root)}}
