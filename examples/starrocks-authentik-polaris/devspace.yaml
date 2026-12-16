@@ -1,0 +1,90 @@
+version: v2beta1
+name: aster-identity-simulation
+
+# Getting-started example: Authentik -> Aster -> StarRocks -> Polaris/RustFS.
+# `just stack-up sim` runs this config from the repository root on a
+# throwaway minikube cluster; see docs/getting-started.md. Dev-only: inline
+# credentials, in-memory Polaris metastore and static RustFS keys.
+localRegistry:
+  enabled: false
+
+deployments:
+  namespaces:
+    namespace: default
+    kubectl:
+      manifests:
+        - k8s/namespaces.yaml
+
+  authentik:
+    namespace: authentik
+    kubectl:
+      manifests:
+        - k8s/authentik.yaml
+
+  # Iceberg REST catalog substrate (Polaris) and its S3-compatible store.
+  polaris:
+    namespace: polaris
+    kubectl:
+      manifests:
+        - k8s/polaris.yaml
+
+  # Used only to seed the TPC-H tables into polaris.sales via tpch-load.
+  trino:
+    namespace: trino
+    kubectl:
+      manifests:
+        - k8s/trino.yaml
+
+  tpch:
+    namespace: polaris
+    kubectl:
+      manifests:
+        - k8s/tpch.yaml
+
+  # Single-node StarRocks (FE + BE in one pod), dev-only.
+  starrocks:
+    namespace: starrocks
+    kubectl:
+      manifests:
+        - k8s/starrocks.yaml
+
+  catalog-init:
+    namespace: starrocks
+    kubectl:
+      manifests:
+        - k8s/catalog-init.yaml
+
+  aster:
+    namespace: aster
+    kubectl:
+      manifests:
+        - k8s/aster.yaml
+
+dev:
+  server:
+    imageSelector: aster-server:local
+    namespace: aster
+    command: ["/usr/local/bin/aster-server"]
+    ports:
+      - port: "8080:8080"
+
+pipelines:
+  deploy:
+    run: |-
+      create_deployments namespaces
+      create_deployments authentik
+      kubectl rollout status deployment/authentik-server -n authentik --timeout=300s
+      create_deployments polaris
+      kubectl rollout status deployment/polaris -n polaris --timeout=300s
+      kubectl rollout status deployment/polaris-setup -n polaris --timeout=300s
+      kubectl rollout status deployment/rustfs -n polaris --timeout=300s
+      create_deployments trino
+      kubectl rollout status deployment/trino -n trino --timeout=300s
+      create_deployments tpch
+      kubectl rollout status deployment/tpch-load -n polaris --timeout=300s
+      create_deployments starrocks
+      kubectl rollout status deployment/starrocks -n starrocks --timeout=300s
+      create_deployments catalog-init
+      kubectl rollout status deployment/starrocks-catalog-init -n starrocks --timeout=300s
+      create_deployments aster
+      kubectl rollout status deployment/aster-server -n aster --timeout=300s

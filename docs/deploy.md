@@ -24,6 +24,8 @@ also pass their selected context explicitly. `just chart-uninstall` succeeds
 when the release is already absent and reports other Helm failures.
 `just local-stack-context-check` checks these recipe boundaries with fake clients;
 it does not start a cluster or establish native-client runtime behavior.
+`just getting-started-check` checks the `just getting-started` phase order and
+failure propagation with stubbed phases.
 Inspect state before removing volumes or deleting the minikube profile.
 For the DevSpace stack, `kubectl -n aster port-forward svc/aster-server 8080:80`
 exposes the UI on the workstation's loopback interface. Compose binds its API,
@@ -154,59 +156,27 @@ client; those headers must not be enabled on a public deployment.
 - `tests/live-backends.sh` now includes a StarRocks port-forward and a scalar
   query through the local server; it still requires the full minikube stack.
 
+
 ## Identity simulation on the dev stack
 
-The `sim` profile exercises the full identity chain: Authentik -> Aster ->
-StarRocks -> Polaris. It is a disposable dev stack with in-memory Polaris
-metastore, inline dev credentials and static RustFS keys; do not reuse it.
+The `sim` profile deploys the checked-in example under
+[`examples/starrocks-authentik-polaris/`](../examples/starrocks-authentik-polaris/README.md):
+Authentik -> Aster -> StarRocks -> Polaris/RustFS. Follow
+[getting started](getting-started.md); after `direnv allow`, the single
+command is `just getting-started`.
 
-```sh
-just build-minikube
-just stack-up sim
-# Loopback only: these services carry development credentials.
-kubectl -n authentik port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 &
-AUTHENTIK_URL=http://127-0-0-1.sslip.io:19000 \
-  AUTHENTIK_BOOTSTRAP_TOKEN=sim-authentik-bootstrap-token \
-  ASTER_OIDC_CLIENT_SECRET=sim-aster-oidc-secret \
-  python3 tests/authentik-sim-setup.py
-```
-
-The sim sets `ASTER_ALLOW_PROTECTED_METADATA=1` together with `ASTER_SIM_MODE=1`:
-a dev-only metadata policy that exposes catalog and engine names to a signed-in
-reader. The server refuses the metadata flag without `ASTER_SIM_MODE=1`. Execution still
-uses `execute_as_verified` and the Authentik token; the flag does not make the
-binding unprotected.
-
-The setup prints Alice's UUID. Patch the server grant with it:
-
-```sh
-kubectl -n aster set env deployment/aster-server \
-  ASTER_GRANTS="alice:starrocks,<alice-uuid>:starrocks"
-kubectl -n aster rollout status deployment/aster-server --timeout=180s
-kubectl -n aster port-forward --address 127.0.0.1 svc/aster-server 8080:80 &
-```
-
-The grant change replaces the pod, so start the Aster forward only after the
-rollout finishes.
-
-Open **exactly** `http://127.0.0.1:8080`, sign in as `alice` /
-`sim-alice-password`, then click the `Compute:` and `Data:` toolbar labels and
-select `starrocks` and `polaris`. Run
-`SELECT sum(totalprice) AS total FROM polaris.sales.orders`. Do not use
-`http://localhost:8080`: the OIDC binding cookie is host-only, the configured
-callback is `127.0.0.1`, and the login then fails with
-`login browser binding missing or invalid`. The scripted login and
-query gate is `tests/aster-sim-login.py`; it needs Playwright and a browser:
-
-```sh
-nix shell --impure --expr 'with import <nixpkgs> {}; [ (python3.withPackages (ps: [ ps.playwright ])) chromium ]' \
-  -c sh -c 'PLAYWRIGHT_CHROMIUM=$(command -v chromium) python tests/aster-sim-login.py'
-```
+The example is a disposable development stack with inline credentials, an
+in-memory Polaris metastore and static RustFS keys; do not reuse it. The sim
+sets `ASTER_ALLOW_PROTECTED_METADATA=1` together with `ASTER_SIM_MODE=1`: a
+dev-only metadata policy that exposes catalog and engine names to a signed-in
+reader. The server refuses the metadata flag without `ASTER_SIM_MODE=1`.
+Execution still uses `execute_as_verified` and the Authentik token; the flag
+does not make the binding unprotected.
 
 All hosts resolve `127-0-0-1.sslip.io` to loopback for the browser, while the
 pods use a `hostAliases` entry to the Authentik Service. That keeps one issuer
-URL for the browser, Aster, StarRocks and Polaris. The StarRocks Iceberg
-catalog is created with the internal root OAuth2 credential and then switched
-to `iceberg.catalog.security=jwt`, so the per-query REST calls carry Alice's
+URL for the browser, Aster, StarRocks and Polaris. The StarRocks Iceberg catalog
+is created with the internal root OAuth2 credential and then switched to
+`iceberg.catalog.security=jwt`, so the per-query REST calls carry Alice's
 Authentik token. Storage uses the static RustFS dev keys; Polaris vended
 credentials are left disabled.

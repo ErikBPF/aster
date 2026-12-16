@@ -27,13 +27,27 @@ spec:
                 sleep 5
               done
               while :; do
+                rm -f /tmp/catalog-init-done
                 /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'CREATE SECURITY INTEGRATION aster_jwt PROPERTIES ("type"="authentication_jwt","jwks_url"="http://127-0-0-1.sslip.io:19000/application/o/aster/jwks/","principal_field"="preferred_username","required_issuer"="http://127-0-0-1.sslip.io:19000/application/o/aster/","required_audience"="aster")' >/dev/null 2>&1 || true
                 /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'CREATE EXTERNAL CATALOG IF NOT EXISTS polaris PROPERTIES ("type"="iceberg","iceberg.catalog.type"="rest","iceberg.catalog.uri"="http://polaris.polaris.svc.cluster.local:8181/api/catalog","iceberg.catalog.warehouse"="quickstart_catalog","iceberg.catalog.security"="oauth2","iceberg.catalog.oauth2.credential"="root:s3cr3t","iceberg.catalog.oauth2.server-uri"="http://polaris.polaris.svc.cluster.local:8181/api/catalog/v1/oauth/tokens","iceberg.catalog.oauth2.scope"="PRINCIPAL_ROLE:ALL","iceberg.catalog.vended-credentials-enabled"="false","iceberg.catalog.http-headers.Polaris-Realm"="POLARIS","catalog.access.control"="allowall","aws.s3.endpoint"="http://rustfs.polaris.svc.cluster.local:9000","aws.s3.access_key"="rustfsadmin","aws.s3.secret_key"="rustfsadmin","aws.s3.enable_path_style_access"="true","aws.s3.region"="us-west-2")' >/dev/null 2>&1 || true
                 /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'ALTER CATALOG polaris SET ("iceberg.catalog.security"="jwt")' >/dev/null 2>&1 || true
                 /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -e 'GRANT USAGE ON CATALOG polaris TO ROLE public' >/dev/null 2>&1 || true
-                echo "starrocks catalog ensured"
+                if /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -N -e 'SHOW CREATE SECURITY INTEGRATION aster_jwt' 2>/dev/null | grep -q aster_jwt \
+                  && /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -N -e 'SHOW CATALOGS' 2>/dev/null | grep -q '^polaris[[:space:]]' \
+                  && /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -N -e 'SHOW CREATE CATALOG polaris' 2>/dev/null | grep -Eq '"iceberg\.catalog\.security".*"jwt"' \
+                  && /usr/bin/mysql -h starrocks-fe -P 9030 -uroot --skip-password -N -e 'SHOW GRANTS FOR ROLE public' 2>/dev/null | grep -q 'GRANT USAGE ON CATALOG polaris'; then
+                  touch /tmp/catalog-init-done
+                  echo "starrocks catalog ensured"
+                else
+                  echo "starrocks catalog init incomplete; readiness withheld"
+                fi
                 sleep 30
               done
+          readinessProbe:
+            exec: {command: ["test", "-f", "/tmp/catalog-init-done"]}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 60
           resources:
             requests: {cpu: 50m, memory: 128Mi}
             limits: {cpu: 500m, memory: 512Mi}
