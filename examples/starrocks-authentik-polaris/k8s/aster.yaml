@@ -248,8 +248,8 @@ spec:
               value: 'starrocks;starrocks;http://starrocks-fe.starrocks.svc.cluster.local:8030'
             - name: ASTER_DEFAULT_ENGINE
               value: starrocks
-            # The Iceberg REST catalog this stack seeds (see k8s/stack/polaris.yaml).
-            # The id matches the Trino connector name in k8s/stack/trino.yaml, so
+            # The Iceberg REST catalog this stack seeds (see k8s/polaris.yaml).
+            # The id matches the Trino connector name in k8s/trino.yaml, so
             # it is also the qualifier a cell types: `polaris.sales.part`.
             # Last field is the OAuth2 client id:secret aster exchanges for a token.
             - name: ASTER_CATALOGS

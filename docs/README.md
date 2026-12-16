@@ -15,6 +15,7 @@ explain the current product and its development workflow.
 
 | I want to… | Read |
 |---|---|
+| Start from a clean checkout | [Getting started](getting-started.md) |
 | Understand components and storage | [Architecture](architecture.md) |
 | Browse data and choose compute | [Catalogs, compute and data access](catalogs-and-compute.md) |
 | Load a data contract or render a model | [Data contracts and semantic output](data-contracts-and-semantics.md) |

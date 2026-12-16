@@ -4,7 +4,7 @@
 # the guide's compose file is the reference for every env var below.
 #
 # The stack's Trino reaches Polaris through the `polaris` catalog (see
-# k8s/stack/trino.yaml), and aster browses it with the `polaris` catalog
+# k8s/trino.yaml), and aster browses it with the `polaris` catalog
 # provider. Dev-only: inline credentials, in-memory Polaris metastore, and no
 # NetworkPolicy in this namespace (the trino namespace's default-deny is what
 # constrains Trino).

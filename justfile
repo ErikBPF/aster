@@ -12,6 +12,7 @@ host := env_var_or_default("ASTER_BUILD_HOST", "")
 remote := "devenv shell --"
 container_engine := env_var_or_default("CONTAINER_ENGINE", `command -v podman >/dev/null 2>&1 && echo podman || echo docker`)
 chart := "charts/aster"
+sim_example := root + "/examples/starrocks-authentik-polaris"
 
 # Local validation stack: minikube on build-host, driven by devspace.
 # Dev-only; platform-gitops stays the authoritative
@@ -371,17 +372,21 @@ require-minikube:
 minikube-start:
     #!/usr/bin/env bash
     set -euo pipefail
-    if minikube status --profile={{minikube_profile}} >/dev/null 2>&1; then
+    if [ "{{container_engine}}" = "podman" ]; then
+        # Rootless podman needs the explicit opt-in for both status and start;
+        # minikube otherwise assumes the socket belongs to root.
+        if MINIKUBE_ROOTLESS=true minikube status --profile={{minikube_profile}} >/dev/null 2>&1; then
+            echo "minikube profile '{{minikube_profile}}' already running"
+        else
+            MINIKUBE_ROOTLESS=true minikube start \
+                --profile={{minikube_profile}} \
+                --driver=podman \
+                --cpus={{stack_cpus}} \
+                --memory={{stack_memory}} \
+                --container-runtime=containerd
+        fi
+    elif minikube status --profile={{minikube_profile}} >/dev/null 2>&1; then
         echo "minikube profile '{{minikube_profile}}' already running"
-    elif [ "{{container_engine}}" = "podman" ]; then
-        # Rootless podman needs the explicit opt-in; minikube otherwise assumes
-        # the socket belongs to root.
-        MINIKUBE_ROOTLESS=true minikube start \
-            --profile={{minikube_profile}} \
-            --driver=podman \
-            --cpus={{stack_cpus}} \
-            --memory={{stack_memory}} \
-            --container-runtime=containerd
     else
         minikube start \
             --profile={{minikube_profile}} \
@@ -454,25 +459,37 @@ build-minikube: require-minikube
             '
     echo "loaded $image into minikube"
 
-# Deploy or update a profile of the stack: local (default) | trino | spark | apps.
+# Deploy or update a profile of the stack: local (default) | trino | spark | apps | sim.
 stack-up profile="local": require-minikube
     #!/usr/bin/env bash
     set -euo pipefail
-    devspace deploy --profile {{quote(profile)}} --kube-context {{quote(kube_context)}}
+    if [ {{quote(profile)}} = "sim" ]; then
+        (cd {{quote(sim_example)}} && devspace deploy --kube-context {{quote(kube_context)}})
+    else
+        devspace deploy --profile {{quote(profile)}} --kube-context {{quote(kube_context)}}
+    fi
 
 # Tear a profile down again.
 stack-down profile="local": require-minikube
     #!/usr/bin/env bash
     set -euo pipefail
-    devspace purge --profile {{quote(profile)}} --kube-context {{quote(kube_context)}}
+    if [ {{quote(profile)}} = "sim" ]; then
+        (cd {{quote(sim_example)}} && devspace purge --kube-context {{quote(kube_context)}})
+    else
+        devspace purge --profile {{quote(profile)}} --kube-context {{quote(kube_context)}}
+    fi
 
 # One command from a bare host to a running stack: start minikube, build and
 # side-load the server image, then deploy a profile.
 stack-bootstrap profile="local": minikube-start build-minikube
     #!/usr/bin/env bash
     set -euo pipefail
-    devspace deploy --profile {{quote(profile)}} --kube-context {{quote(kube_context)}}
-    just stack-status
+    just stack-up {{quote(profile)}}
+    if [ {{quote(profile)}} = "sim" ]; then
+        just sim-status
+    else
+        just stack-status
+    fi
 
 # What is up, and is the compute path answering.
 stack-status: require-minikube
@@ -481,6 +498,162 @@ stack-status: require-minikube
     kubectl --context {{quote(kube_context)}} get pods -A -l app.kubernetes.io/part-of=aster
     kubectl --context {{quote(kube_context)}} get sparkconnect -n spark-jobs 2>/dev/null || true
     kubectl --context {{quote(kube_context)}} get svc -n trino 2>/dev/null || true
+
+# Pods for the Authentik -> Aster -> StarRocks -> Polaris/RustFS example.
+sim-status: require-minikube
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for namespace in authentik polaris trino starrocks aster; do
+        echo "=== ${namespace} ==="
+        kubectl --context {{quote(kube_context)}} -n "$namespace" get pods 2>/dev/null || true
+    done
+
+# Create the simulation's Authentik user, provider and client, then patch
+# Alice's StarRocks grant into the Aster deployment and wait for its rollout.
+sim-setup: require-minikube
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    forward_pid=""
+    cleanup() {
+        if [ -n "$forward_pid" ]; then
+            kill "$forward_pid" 2>/dev/null || true
+            wait "$forward_pid" 2>/dev/null || true
+        fi
+        rm -rf "$work"
+    }
+    trap cleanup EXIT
+    if ! curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
+        kubectl --context {{quote(kube_context)}} -n authentik \
+            port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 \
+            >"$work/authentik-forward.log" 2>&1 &
+        forward_pid=$!
+        ready=0
+        for _ in $(seq 1 60); do
+            if curl -sf --max-time 3 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
+                ready=1
+                break
+            fi
+            if ! kill -0 "$forward_pid" 2>/dev/null; then
+                cat "$work/authentik-forward.log" >&2
+                echo "Authentik port-forward exited before becoming ready" >&2
+                exit 1
+            fi
+            sleep 1
+        done
+        if [ "$ready" -ne 1 ]; then
+            cat "$work/authentik-forward.log" >&2
+            echo "timed out waiting for the Authentik port-forward" >&2
+            exit 1
+        fi
+    fi
+    output=$(
+        cd {{quote(root)}}
+        AUTHENTIK_URL=http://127-0-0-1.sslip.io:19000 \
+        AUTHENTIK_BOOTSTRAP_TOKEN=sim-authentik-bootstrap-token \
+        ASTER_OIDC_CLIENT_SECRET=sim-aster-oidc-secret \
+        python3 tests/authentik-sim-setup.py
+    )
+    printf '%s\n' "$output"
+    alice_uuid=$(printf '%s\n' "$output" | sed -n 's/^AUTHENTIK_ALICE_UUID=//p')
+    if [ -z "$alice_uuid" ]; then
+        echo "authentik-sim-setup did not print AUTHENTIK_ALICE_UUID" >&2
+        exit 1
+    fi
+    kubectl --context {{quote(kube_context)}} -n aster set env deployment/aster-server \
+        ASTER_GRANTS="alice:starrocks,${alice_uuid}:starrocks"
+    kubectl --context {{quote(kube_context)}} -n aster \
+        rollout status deployment/aster-server --timeout=180s
+    echo "sim setup complete; next run 'just sim-tunnel' and open http://127.0.0.1:8080"
+
+# Forward the Aster UI and Authentik issuer to loopback for browser sign-in.
+# Keep this running while using the browser or running `just sim-e2e`.
+sim-tunnel: require-minikube
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pids=()
+    cleanup() {
+        for pid in ${pids[@]+"${pids[@]}"}; do
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        done
+    }
+    trap cleanup EXIT INT TERM
+    kubectl --context {{quote(kube_context)}} -n authentik \
+        port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 &
+    pids+=("$!")
+    kubectl --context {{quote(kube_context)}} -n aster \
+        port-forward --address 127.0.0.1 svc/aster-server 8080:80 &
+    pids+=("$!")
+    echo "Aster UI: http://127.0.0.1:8080 ; Authentik issuer: http://127-0-0-1.sslip.io:19000"
+    wait -n "${pids[@]}"
+
+# Real Authentik browser login plus StarRocks -> Polaris query. Starts temporary
+# loopback forwards when none are already responding (for example when
+# `just sim-tunnel` is not running).
+sim-e2e: require-minikube
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d)
+    pids=()
+    cleanup() {
+        for pid in ${pids[@]+"${pids[@]}"}; do
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        done
+        rm -rf "$work"
+    }
+    trap cleanup EXIT INT TERM
+    if ! curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1; then
+        kubectl --context {{quote(kube_context)}} -n authentik \
+            port-forward --address 127.0.0.1 svc/authentik-server 19000:19000 \
+            >"$work/authentik-forward.log" 2>&1 &
+        pids+=("$!")
+    fi
+    if ! curl -sf --max-time 2 http://127.0.0.1:8080/login >/dev/null 2>&1; then
+        kubectl --context {{quote(kube_context)}} -n aster \
+            port-forward --address 127.0.0.1 svc/aster-server 8080:80 \
+            >"$work/aster-forward.log" 2>&1 &
+        pids+=("$!")
+    fi
+    ready=0
+    for _ in $(seq 1 60); do
+        failed=0
+        for pid in ${pids[@]+"${pids[@]}"}; do
+            kill -0 "$pid" 2>/dev/null || failed=1
+        done
+        if [ "$failed" -ne 0 ]; then
+            break
+        fi
+        if curl -sf --max-time 2 http://127.0.0.1:19000/api/v3/root/config/ >/dev/null 2>&1 \
+            && curl -sf --max-time 2 http://127.0.0.1:8080/login >/dev/null 2>&1; then
+            ready=1
+            break
+        fi
+        sleep 1
+    done
+    if [ "$ready" -ne 1 ]; then
+        for log in "$work"/*.log; do
+            if [ -f "$log" ]; then cat "$log" >&2; fi
+        done
+        echo "timed out waiting for loopback forwards on 127.0.0.1:8080 and :19000" >&2
+        exit 1
+    fi
+    cd {{quote(root)}}
+    export PLAYWRIGHT_CHROMIUM="${PLAYWRIGHT_CHROMIUM:-${ASTER_BROWSER_EXECUTABLE:-}}"
+    python3 tests/aster-sim-login.py
+
+# One command from a bare host with direnv/devenv active: start minikube, build
+# and side-load the server image, deploy the example with native DevSpace
+# commands (templated as `just stack-up sim`), initialize Authentik/grant and
+# run the real browser gate.
+getting-started:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just stack-bootstrap sim
+    just sim-setup
+    just sim-e2e
+    echo "Getting started complete. Stack is running; run 'just sim-tunnel' and open http://127.0.0.1:8080 (alice / sim-alice-password)."
 
 
 # ------------------------------------------------------------- remote build host

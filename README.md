@@ -36,10 +36,10 @@ checks and registered catalog teams. See the [deployment receipt](docs/plans/odc
 for access, verified scope and rollback. The Compose Keycloak stack below is the
 older generic-OIDC evaluation fixture, not the active catalog demo identity.
 
-Enter the declared toolchain, then choose one path:
+Activate the declared environment, then choose one path:
 
 ```sh
-devenv shell
+direnv allow          # approve .envrc; direnv loads devenv (or run `devenv shell`)
 just ci
 
 # Fast browser/API loop, with mock catalog and engine and local-only dev login:
@@ -54,8 +54,10 @@ just run
 `just compose-up` starts the server, controller, PostgreSQL, Valkey and
 Keycloak with mock compute. `just stack-bootstrap local` starts the full
 minikube stack with Polaris, Trino/Gateway and Spark Connect; its default
-resource request is 12 CPUs and 64 GiB. See [deployment](docs/deploy.md)
-for requirements, configuration, Helm and teardown.
+resource request is 12 CPUs and 64 GiB. For the Authentik -> StarRocks ->
+Polaris/RustFS identity example on native DevSpace, run `just getting-started`
+and read [getting started](docs/getting-started.md).
+See [deployment](docs/deploy.md) for requirements, configuration, Helm and teardown.
 
 ## Find your path
 
