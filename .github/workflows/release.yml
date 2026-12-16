@@ -45,6 +45,7 @@ jobs:
           sbom: true
 
   chart:
+    needs: image
     runs-on: ubuntu-latest
     permissions:
       contents: read

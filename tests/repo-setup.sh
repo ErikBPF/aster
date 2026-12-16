@@ -88,8 +88,12 @@ check "the chart defaults to the Docker Hub image for its version" \
     grep -Eq "^[[:space:]]+repository: docker.io/erikbogado/aster$" charts/aster/values.yaml
     grep -Eq "^[[:space:]]+tag:[[:space:]]*\"?v${version}\"?$" charts/aster/values.yaml
   '
-check "the local chart install overrides the published image" \
-  bash -c 'grep -q "image.repository=aster-server" justfile && grep -q "image.tag=local" justfile'
+check "the local chart install overrides the published image and preserves existing values" \
+  bash -c '
+    grep -q "image.repository=aster-server" justfile
+    grep -q "image.tag=local" justfile
+    grep -q -- "--reset-then-reuse-values" justfile
+  '
 check "the release workflow publishes image and OCI chart on version tags" \
   bash -c '
     set -euo pipefail
@@ -98,6 +102,7 @@ check "the release workflow publishes image and OCI chart on version tags" \
     grep -Fq "secrets.DOCKERHUB_USERNAME" .github/workflows/release.yml
     grep -Fq "secrets.DOCKERHUB_TOKEN" .github/workflows/release.yml
     grep -Fq "helm push dist/aster-*.tgz oci://ghcr.io/erikbpf/charts" .github/workflows/release.yml
+    awk "/^  chart:/ { chart = 1 } chart && /^    needs: image\$/ { found = 1 } END { exit !found }" .github/workflows/release.yml
     ! grep -Eq "uses:.*@(v|main|master)" .github/workflows/release.yml
   '
 check "the chart carries Artifact Hub metadata" \

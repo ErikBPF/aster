@@ -343,6 +343,7 @@ chart-install: require-minikube
     helm dependency build {{chart}}
     helm upgrade --install aster {{chart}} --namespace aster --create-namespace \
       --kube-context {{quote(kube_context)}} --wait --timeout 5m \
+      --reset-then-reuse-values \
       --set image.repository=aster-server --set image.tag=local
 
 chart-uninstall: require-minikube
