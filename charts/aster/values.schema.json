@@ -19,7 +19,7 @@
         "repository": {
           "type": "string",
           "minLength": 1,
-          "description": "Any image repository, local or remote. No registry is assumed."
+          "description": "Image repository; defaults to the published Docker Hub image for the chart version."
         },
         "tag": {
           "type": "string",

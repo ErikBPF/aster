@@ -342,7 +342,9 @@ chart-install: require-minikube
     helm repo add valkey https://valkey.io/valkey-helm/ --force-update >/dev/null
     helm dependency build {{chart}}
     helm upgrade --install aster {{chart}} --namespace aster --create-namespace \
-      --kube-context {{quote(kube_context)}} --wait --timeout 5m
+      --kube-context {{quote(kube_context)}} --wait --timeout 5m \
+      --reset-then-reuse-values \
+      --set image.repository=aster-server --set image.tag=local
 
 chart-uninstall: require-minikube
     #!/usr/bin/env bash
