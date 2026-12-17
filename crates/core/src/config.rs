@@ -320,18 +320,37 @@ fn normalize_base_path(raw: &str) -> Result<String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
+    let invalid = || CoreError::Invalid("invalid ASTER_BASE_PATH".into());
+    // `%` would let an encoded dot segment (`%2e`) reach the router; `\` is a
+    // path separator on some clients.
     if trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
-        || trimmed.contains("..")
-        || trimmed.contains('?')
-        || trimmed.contains('#')
+        || trimmed.contains(['?', '#', '\\', '%'])
     {
-        return Err(CoreError::Invalid("invalid ASTER_BASE_PATH".into()));
+        return Err(invalid());
     }
-    let stripped = trimmed.trim_matches('/');
-    if stripped.is_empty() {
+    let mut segments = Vec::new();
+    for segment in trimmed.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        // A browser normalizes `.` and `..`, so a mount containing one serves
+        // links the browser resolves to a different path. Only literal,
+        // unreserved segments are accepted.
+        if segment == "." || segment == ".." {
+            return Err(invalid());
+        }
+        if !segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+        {
+            return Err(invalid());
+        }
+        segments.push(segment);
+    }
+    if segments.is_empty() {
         return Ok(String::new());
     }
-    Ok(format!("/{stripped}"))
+    Ok(format!("/{}", segments.join("/")))
 }
 
 fn field(value: Option<&&str>) -> Option<String> {
@@ -773,7 +792,13 @@ mod tests {
         assert_eq!(normalize_base_path("/aster").unwrap(), "/aster");
         assert_eq!(normalize_base_path("/aster/").unwrap(), "/aster");
         assert_eq!(normalize_base_path("//a/b//").unwrap(), "/a/b");
-        for bad in ["/a b", "/a/../b", "/a?x", "/a#b", "/a\nb"] {
+        assert_eq!(normalize_base_path("/a~b-1_x.y").unwrap(), "/a~b-1_x.y");
+        // A dot segment, its percent-encoded form or any non-literal character
+        // lets a browser resolve generated links to a path other than the mount.
+        for bad in [
+            "/a b", "/a?x", "/a#b", "/a\nb", "/.", "/..", "/a/../b", "/a/./b", "/%2e", "/%2E%2E",
+            "/a%2fb", "/a\\b",
+        ] {
             assert!(normalize_base_path(bad).is_err(), "accepted {bad}");
         }
     }

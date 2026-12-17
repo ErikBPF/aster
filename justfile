@@ -296,6 +296,17 @@ chart-lint:
       --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid \
       --set server.identity.clientSecretSecretName=aster-oidc \
       --set server.identity.redirectUri=https://aster.example.invalid/callback | kubeconform
+    # A multi-segment mount must reach the env var, both probes and the Ingress path.
+    multi_segment=$(helm template aster "$chart" --set server.basePath=/a/b \
+      --set ingress.enabled=true --set ingress.className=nginx --set ingress.host=aster.example.invalid \
+      --set ingress.path=/a/b \
+      --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid \
+      --set server.identity.clientSecretSecretName=aster-oidc \
+      --set server.identity.redirectUri=https://aster.example.invalid/a/b/callback)
+    printf '%s' "$multi_segment" | kubeconform
+    for want in 'value: "/a/b"' 'path: "/a/b/readyz"' 'path: "/a/b/healthz"' '- path: /a/b'; do
+        printf '%s' "$multi_segment" | grep -q -- "$want" || { echo "multi-segment base path missing: $want" >&2; exit 1; }
+    done
     helm template aster "$chart" --set metrics.serviceMonitor.enabled=true \
       --set metrics.serviceMonitor.labels.release=kube-prometheus-stack | kubeconform
     helm template aster "$chart" --set networkPolicy.enabled=true \

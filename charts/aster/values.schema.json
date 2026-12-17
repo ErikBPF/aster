@@ -316,7 +316,7 @@
         },
         "basePath": {
           "type": "string",
-          "pattern": "^(|/[^/?# ]+)$"
+          "pattern": "^(|(/[^/?# ]+)+)$"
         },
         "grants": {
           "type": "string"

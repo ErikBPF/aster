@@ -316,6 +316,10 @@ struct Contract {
     /// Last response, so `Then the response status is N` reads naturally.
     status: Option<StatusCode>,
     body: String,
+    /// Last response `Location` header, read by the base-path redirect contract.
+    location: Option<String>,
+    /// Prefix the router is mounted at; empty (the default) serves at the root.
+    base_path: String,
     json: Option<Value>,
     /// Last RPC response parsed as JSON (Connect legs only).
     rpc: Option<Value>,
@@ -427,7 +431,7 @@ impl Contract {
 
         let config = AppConfig {
             bind: "127.0.0.1:0".into(),
-            base_path: String::new(),
+            base_path: self.base_path.clone(),
             engines: vec![EngineConfig {
                 id: id.clone(),
                 kind: "stub".into(),
@@ -552,6 +556,11 @@ impl Contract {
         let router = self.build();
         let response = router.oneshot(request).await.expect("router call");
         let status = response.status();
+        self.location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("body");
@@ -587,7 +596,7 @@ impl Contract {
 
     fn get(&self, path: &str) -> Request<Body> {
         Request::builder()
-            .uri(path)
+            .uri(format!("{}{}", self.base_path, path))
             .body(Body::empty())
             .expect("request")
     }
@@ -851,6 +860,58 @@ async fn health(world: &mut Contract) {
 async fn readiness(world: &mut Contract) {
     let request = world.get("/readyz");
     world.send(request).await;
+}
+
+#[given(expr = "the server is mounted at the root")]
+async fn mounted_at_root(world: &mut Contract) {
+    world.base_path = String::new();
+}
+
+#[given(expr = "the server is mounted at {string}")]
+async fn mounted_at(world: &mut Contract, base: String) {
+    world.base_path = base;
+}
+
+#[when(expr = "the catalog page is requested under the mount")]
+async fn catalog_under_mount(world: &mut Contract) {
+    let path = format!("{}/catalog", world.base_path);
+    let request = caller("GET", &path, None, "editor", None);
+    world.send(request).await;
+}
+
+#[when(expr = "the Connect endpoint is requested under the mount")]
+async fn connect_under_mount(world: &mut Contract) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("{}/aster.v1.Aster/ListEngines", world.base_path))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("connect-protocol-version", "1")
+        .header("x-aster-subject", "base-path-subject")
+        .header("x-aster-roles", "editor")
+        .body(Body::from(
+            json!({"catalogContext": "polaris-local"}).to_string(),
+        ))
+        .expect("request");
+    world.send(request).await;
+    world.rpc = world.json.clone();
+}
+
+#[then(expr = "the response location is {string}")]
+async fn location_is(world: &mut Contract, location: String) {
+    assert_eq!(
+        world.location.as_deref(),
+        Some(location.as_str()),
+        "body: {}",
+        world.body
+    );
+}
+
+#[then(expr = "the prefixed Connect call is dispatched")]
+async fn connect_dispatched(world: &mut Contract) {
+    // A 404 from the axum fallback would leave the body non-JSON; a parsed
+    // object proves the Connect service handled the prefixed path.
+    let rpc = world.rpc.as_ref().expect("a Connect JSON response");
+    assert!(rpc.is_object(), "not a Connect reply: {rpc}");
 }
 
 #[given(expr = "the metadata store is unavailable")]
