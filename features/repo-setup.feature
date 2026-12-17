@@ -41,6 +41,7 @@ Feature: Repository conventions and starting setup
     Then the chart defaults to the Docker Hub image tagged for its version
     And the release workflow publishes that image and the OCI Helm chart on version tags
     And the chart carries Artifact Hub metadata
+    And the chart is not marked as an Artifact Hub pre-release
     And the local chart install overrides the image with the side-loaded local tag
 
   Scenario: Secrets never reach the repository or the values file

@@ -4,6 +4,25 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [0.1.1] - 2026-12-17
+
+First non-prerelease release adding configurable base-path deployment.
+
+### Added
+
+- Configurable base path for the server (`ASTER_BASE_PATH`) and Helm chart
+  (`server.basePath`, `ingress.path`) so a path-preserving proxy can mount
+  Aster under a sub-path; routes, probes and generated links use the prefix.
+
+### Changed
+
+- Publish the image and Helm chart as non-prerelease `0.1.1`; the chart no
+  longer sets Artifact Hub pre-release metadata.
+
+### Known limitations
+
+See [the 0.1.1 release notes](docs/releases/v0.1.1.md#known-limitations).
+
 ## [0.1.0-alpha.1] - 2026-12-07
 
 First alpha release.

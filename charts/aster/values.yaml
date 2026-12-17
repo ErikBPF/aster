@@ -8,7 +8,7 @@ image:
   # local or private builds. `just chart-install` overrides this to the locally
   # side-loaded `aster-server:local` image for minikube.
   repository: docker.io/erikbogado/aster
-  tag: "v0.1.0-alpha.1"
+  tag: "v0.1.1"
   # Optional immutable digest; when set it wins over the tag.
   digest: ""
   pullPolicy: IfNotPresent

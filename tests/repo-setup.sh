@@ -110,8 +110,8 @@ check "the chart carries Artifact Hub metadata" \
   contains charts/aster/Chart.yaml 'artifacthub.io/category: data-processing'
 check "the chart carries an Artifact Hub license" \
   contains charts/aster/Chart.yaml 'artifacthub.io/license: Apache-2.0'
-check "the chart carries Artifact Hub pre-release metadata" \
-  contains charts/aster/Chart.yaml 'artifacthub.io/prerelease: "true"'
+check "the chart does not mark the release as Artifact Hub pre-release" \
+  bash -c '! grep -Fq "artifacthub.io/prerelease: \"true\"" charts/aster/Chart.yaml'
 check "the chart carries Artifact Hub links" \
   contains charts/aster/Chart.yaml 'artifacthub.io/links:'
 

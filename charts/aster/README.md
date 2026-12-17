@@ -3,20 +3,19 @@
 Deploys the Aster server (API + web UI) and the metadata reconcile controller.
 The chart is self-contained for a private cluster: a default install renders its
 own PostgreSQL and Secret, pulls the Valkey subchart, and uses public upstream
-images. It is an alpha: read [known limitations](#known-limitations) before
-installing.
+images. Read [known limitations](#known-limitations) before installing.
 
-Release `0.1.0-alpha.1` targets Kubernetes 1.27 or newer.
+Release `0.1.1` targets Kubernetes 1.27 or newer.
 
 ## Install and open
 
 The published chart defaults to the Docker Hub image
-`docker.io/erikbogado/aster:v0.1.0-alpha.1` and is available from the OCI chart
+`docker.io/erikbogado/aster:v0.1.1` and is available from the OCI chart
 repository used by Artifact Hub:
 
 ```sh
 helm upgrade --install aster oci://ghcr.io/erikbpf/charts/aster \
-  --version 0.1.0-alpha.1 --namespace aster --create-namespace
+  --version 0.1.1 --namespace aster --create-namespace
 kubectl -n aster port-forward --address 127.0.0.1 svc/aster-server 8080:80
 ```
 
@@ -43,7 +42,8 @@ kubectl -n aster rollout restart deployment/aster-server
 
 For OIDC, set `server.identity.kind: oidc`, the issuer, client ID, redirect URI,
 and a client-secret Secret (below). Enabling Ingress requires OIDC and a
-non-localhost callback.
+non-localhost callback. When `server.basePath` is set, include the prefix in the
+redirect URI.
 
 ## Monitoring
 
@@ -61,7 +61,7 @@ the session store and returns 503 when either is unavailable. The chart uses
 `/readyz` for readiness.
 
 The controller and the bundled PostgreSQL/Valkey have no metrics or ServiceMonitor
-in this alpha. Watch their pod state and logs. Enabling `networkPolicy` without
+in this release. Watch their pod state and logs. Enabling `networkPolicy` without
 `networkPolicy.metricsNamespaces` fails at render time because Prometheus could
 not scrape the metrics port.
 
@@ -83,7 +83,7 @@ catalog assets and Valkey have independent switches. Empty
 
 `helm uninstall`, `just chart-uninstall`, or disabling a store's persistence
 deletes that claim. The generated Secret is also removed. Back up PostgreSQL
-with `pg_dump` and copy the notebook checkout before uninstalling. This alpha has
+with `pg_dump` and copy the notebook checkout before uninstalling. The chart has
 no keep-on-uninstall policy and no automatic adoption of retained claims.
 
 ## Values
@@ -93,7 +93,7 @@ endpoints are placeholders until you supply reachable services.
 
 | Value | Default and why |
 |---|---|
-| `image.repository` / `tag` / `digest` | `docker.io/erikbogado/aster` / `v0.1.0-alpha.1` / `""` (published image; `just chart-install` overrides to `aster-server:local`). `digest` wins over the tag when set |
+| `image.repository` / `tag` / `digest` | `docker.io/erikbogado/aster` / `v0.1.1` / `""` (published image; `just chart-install` overrides to `aster-server:local`). `digest` wins over the tag when set |
 | `imagePullSecrets` | `[]`; applied to the server and controller only |
 | `postgres.enabled` | `true`. Set `false` only with `database.host` and `secrets.existingSecret` |
 | `postgres.persistence.*` | `enabled: true`, `1Gi`, cluster default class |
@@ -106,10 +106,11 @@ endpoints are placeholders until you supply reachable services.
 | `valkey.enabled` / `auth.enabled` | `true` / `false`. Valkey holds session tokens; a shared deployment enables auth and supplies a matching `state_url` through `secrets.existingSecret`. The chart cannot compose the subchart password into that URL |
 | `valkey.dataStorage.*` | `enabled: true`, `1Gi`, cluster default class |
 | `server.replicas` | `1`. A higher value fails at render time: the notebook checkout uses an exclusive lock and an RWO claim |
+| `server.basePath` / `ingress.path` | `""` / `/`. Set both to the same prefix when a path-preserving proxy mounts Aster under a sub-path; generated links and probes include the prefix. Leave `server.basePath` empty to serve at the root |
 | `server.identity.kind` | `none` for a private development cluster. Use `oidc` for a shared deployment; `oidc` requires an issuer and a client-secret source |
 | `server.identity.clientSecretSecretName` | `""`; existing Secret with key `oidc_client_secret`. Required with `oidc` unless `secrets.existingSecret` is set |
 | `server.identity.scopes` | `openid`. Add the IdP scopes that emit the configured `groupsClaim`; Authentik needs `groups`, Keycloak can map it without the scope |
-| `server.identity.redirectUri` | `http://localhost:8080/callback`. Ingress requires the real HTTPS URL |
+| `server.identity.redirectUri` | `http://localhost:8080/callback`. Ingress requires the real HTTPS URL; include the `server.basePath` prefix when set |
 | `ingress.enabled` / `host` / `tls` / `annotations` | `false` / `aster.local` / `[]` / `{}`. Enabling it requires OIDC and a non-localhost callback |
 | `metrics.serviceMonitor.enabled` | `false`; needs the Prometheus Operator CRDs. Set `labels` to whatever your Prometheus selects on |
 | `networkPolicy.enabled` | `false`. When enabled, list `ingressNamespaces` and `metricsNamespaces`; the policy selects **server pods only** |
@@ -125,12 +126,12 @@ Engine and catalog pools are lists; ordering defines the default entry.
 
 ```bash
 just chart-lint        # helm lint + dependency build + scenario renders + kubeconform
-just chart-package     # dist/aster-0.1.0-alpha.1.tgz
+just chart-package     # dist/aster-0.1.1.tgz
 ```
 
-`just chart-lint` renders defaults, OIDC+Ingress, workspaces,
-ServiceMonitor, NetworkPolicy, persistence off, external database, and existing
-Secret, and asserts the unsupported combinations fail.
+`just chart-lint` renders defaults, OIDC+Ingress, a multi-segment base path,
+workspaces, ServiceMonitor, NetworkPolicy, persistence off, external database,
+and existing Secret, and asserts the unsupported combinations fail.
 
 ## Release publishing
 
@@ -146,6 +147,8 @@ and `appVersion` must match the tag without the leading `v`.
 ## Known limitations
 
 - One server replica and one notebook writer.
+- Session and OIDC cookies stay scoped to `Path=/` on the host when
+  `server.basePath` is set; use a dedicated host if other applications share it.
 - Monitoring covers the server only.
 - Development identity accepts caller-supplied subject/role headers.
 - Valkey is unauthenticated by default; it carries session tokens.
