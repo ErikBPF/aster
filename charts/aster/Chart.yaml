@@ -4,8 +4,8 @@ description: |
   Git-backed SQL notebooks: API server, browser UI, terminal client and the
   metadata reconcile controller.
 type: application
-version: 0.1.0-alpha.1
-appVersion: "0.1.0-alpha.1"
+version: 0.1.1
+appVersion: "0.1.1"
 home: https://github.com/ErikBPF/aster
 sources:
   - https://github.com/ErikBPF/aster
@@ -23,7 +23,6 @@ keywords:
 annotations:
   artifacthub.io/category: data-processing
   artifacthub.io/license: Apache-2.0
-  artifacthub.io/prerelease: "true"
   artifacthub.io/links: |
     - name: source
       url: https://github.com/ErikBPF/aster
@@ -31,7 +30,7 @@ annotations:
       url: https://github.com/ErikBPF/aster/tree/main/docs
   artifacthub.io/changes: |
     - kind: added
-      description: Initial Aster Helm chart
+      description: Configurable base path for the server and Helm chart (`server.basePath`, `ingress.path`)
 kubeVersion: ">=1.27.0-0"
 dependencies:
   # A dedicated instance per decision D18: session state is not shared with

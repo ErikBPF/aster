@@ -9,14 +9,15 @@ Aster is a Git-backed SQL notebook with a web editor and terminal client.
 It browses catalogs, runs queries through configured engines, records an audit
 trail, and offers personal AI helpers with private notebook chat.
 
-**Release:** [0.1.0-alpha.1](docs/releases/v0.1.0-alpha.1.md) is the first alpha.
-It ships the Helm chart with PostgreSQL, Valkey, notebook and catalog-asset
-persistence, Prometheus metrics and an opt-in ServiceMonitor. The chart defaults
-to the Docker Hub image `docker.io/erikbogado/aster:v0.1.0-alpha.1` and is
-published as an OCI chart for Artifact Hub at
-`oci://ghcr.io/erikbpf/charts/aster`. Read the alpha limitations before
-installing; the [chart README](charts/aster/README.md) owns the deployment
-contract and [operations](docs/operations.md) owns monitoring and backup.
+**Release:** [0.1.1](docs/releases/v0.1.1.md) adds a configurable base path for
+path-preserving proxies and ships the Helm chart with PostgreSQL, Valkey,
+notebook and catalog-asset persistence, Prometheus metrics and an opt-in
+ServiceMonitor. The chart defaults to the Docker Hub image
+`docker.io/erikbogado/aster:v0.1.1` and is published as an OCI chart for
+Artifact Hub at `oci://ghcr.io/erikbpf/charts/aster`. Read the release notes and
+known limitations before installing; the [chart README](charts/aster/README.md)
+owns the deployment contract and [operations](docs/operations.md) owns
+monitoring and backup.
 
 **Current boundary:** Trino, Spark Connect and StarRocks execute real queries;
 Nessie and Unity are stubs. StarRocks uses its FE HTTP SQL API and a
