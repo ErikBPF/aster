@@ -849,6 +849,6 @@ table.res td.num { text-align: right; }
 .workspace-git-content fieldset:last-child { display: flex; flex-direction: column; align-items: start; gap: .4rem; }
 #workspace-branch { display: inline-block; max-width: min(52ch, 70vw); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 #workspace-open-tabs { display: flex; flex-wrap: wrap; gap: .5rem; padding: 0; list-style: none; }
-.durable-workspace .nb-bar > a[href="/settings/llm#ai-models"] { display: none; }
+.durable-workspace .nb-bar > a[href$="/settings/llm#ai-models"] { display: none; }
 
 #workspace-full-branch { overflow-wrap: anywhere; }

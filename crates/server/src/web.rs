@@ -76,7 +76,13 @@ pub(crate) fn decode_namespace(token: &str) -> Result<Vec<String>, CoreError> {
     aster_core::catalog::namespace_segments(token, &[])
 }
 
-fn catalog_path(parts: &[&str]) -> String {
+/// Prefix a root-absolute path with the configured base path. `base` is the
+/// normalized mount prefix (empty or `/prefix`); `path` starts with `/`.
+pub(crate) fn with_base(base: &str, path: &str) -> String {
+    format!("{base}{path}")
+}
+
+fn catalog_path(base: &str, parts: &[&str]) -> String {
     let mut url = reqwest::Url::parse("http://aster.invalid/catalog").expect("static URL");
     {
         let mut segments = url.path_segments_mut().expect("static URL path");
@@ -84,13 +90,14 @@ fn catalog_path(parts: &[&str]) -> String {
             segments.push(part);
         }
     }
-    url.path().to_string()
+    with_base(base, url.path())
 }
 
-fn nav(current: &str, items: &[(&str, &str, &str)]) -> String {
+fn nav(base: &str, current: &str, items: &[(&str, &str, &str)]) -> String {
     items
         .iter()
         .map(|(id, href, label)| {
+            let href = with_base(base, href);
             if *id == current {
                 format!("<a href=\"{href}\" aria-current=\"page\">{label}</a>")
             } else {
@@ -114,7 +121,7 @@ fn health_badge(health: Health) -> String {
 
 /// Application shell: sticky topbar with the navigation, the caller's identity
 /// and the page status line, then the page body.
-fn layout(current: &str, title: &str, principal: &Principal, body: &str) -> String {
+fn layout(base: &str, current: &str, title: &str, principal: &Principal, body: &str) -> String {
     let role = principal
         .roles
         .iter()
@@ -122,6 +129,7 @@ fn layout(current: &str, title: &str, principal: &Principal, body: &str) -> Stri
         .map(|role| role.to_string())
         .unwrap_or_else(|| "viewer".into());
     let links = nav(
+        base,
         current,
         &[
             ("notebooks", "/", "notebooks"),
@@ -137,26 +145,33 @@ fn layout(current: &str, title: &str, principal: &Principal, body: &str) -> Stri
     out.push_str(&format!("<title>{}</title>", escape(title)));
     out.push_str("<style>");
     out.push_str(CSS);
-    out.push_str(
+    out.push_str(&format!(
         "</style></head><body><header class=\"topbar\">\
-         <a class=\"brand\" href=\"/\">aster</a>",
-    );
+         <a class=\"brand\" href=\"{}\">aster</a>",
+        with_base(base, "/"),
+    ));
     out.push_str(&format!("<nav class=\"nav\">{links}</nav>"));
     out.push_str(
         "<div class=\"spacer\"></div><div class=\"who\"><span class=\"status\" id=\"status\"></span>",
     );
     out.push_str(&format!(
         "<code class=\"subject\">{}</code><span class=\"chip\">{}</span>\
-         <a class=\"btn ghost\" href=\"/logout\">sign out</a></div></header><main class=\"wrap\">",
+         <a class=\"btn ghost\" href=\"{}\">sign out</a></div></header><main class=\"wrap\">",
         escape(&principal.subject),
         escape(&role),
+        with_base(base, "/logout"),
     ));
     out.push_str(body);
-    out.push_str(
-        "</main><script src=\"/assets/marked.js\"></script>\
-         <script src=\"/assets/purify.js\"></script>\
-         <script src=\"/assets/mermaid.js\"></script><script>",
-    );
+    out.push_str(&format!(
+        "</main><script src=\"{}\"></script>\
+         <script src=\"{}\"></script>\
+         <script src=\"{}\"></script>\
+         <script>window.ASTER_BASE={};</script><script>",
+        with_base(base, "/assets/marked.js"),
+        with_base(base, "/assets/purify.js"),
+        with_base(base, "/assets/mermaid.js"),
+        serde_json::to_string(base).unwrap_or_else(|_| "\"\"".into()),
+    ));
     out.push_str(JS);
     out.push_str("</script></body></html>");
     out
@@ -166,12 +181,13 @@ pub async fn workspace_index(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let service = state
         .durable_workspaces
         .as_ref()
         .ok_or_else(|| CoreError::NotFound("workspaces are disabled".into()))?;
     if browser_principal(&state, &headers).await.is_none() {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     }
     let principal =
         crate::current_identity::workspace_principal(&state, &headers, Action::ReadNotebook)
@@ -183,7 +199,7 @@ pub async fn workspace_index(
             items.push_str(&format!("<li>{} · deletion pending <button class=\"btn\" data-workspace-delete-retry=\"{}\">Retry cleanup</button></li>", escape(&workspace.name), escape(&workspace.id)));
         } else {
             items.push_str(&format!(
-                "<li><a href=\"/workspaces/{}\">{}</a></li>",
+                "<li><a href=\"{base}/workspaces/{}\">{}</a></li>",
                 escape(&workspace.id),
                 escape(&workspace.name)
             ));
@@ -197,7 +213,7 @@ pub async fn workspace_index(
         workspaces.len(),
         crate::workspace::MAX_WORKSPACES
     );
-    Ok(Html(layout("notebooks", "Workspaces", &principal, &body)).into_response())
+    Ok(Html(layout(base, "notebooks", "Workspaces", &principal, &body)).into_response())
 }
 
 pub async fn workspace_view(
@@ -205,6 +221,7 @@ pub async fn workspace_view(
     headers: HeaderMap,
     Path(workspace): Path<String>,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let service = state
         .durable_workspaces
         .as_ref()
@@ -215,7 +232,7 @@ pub async fn workspace_view(
     let view = service.open(&principal, &workspace, None).await?;
     let body = format!(
         r#"<section id="workspace-dashboard" data-workspace="{}">
-        <p class="crumb"><a href="/workspaces">Workspaces</a></p><h1>{}</h1>
+        <p class="crumb"><a href="{base}/workspaces">Workspaces</a></p><h1>{}</h1>
         <p id="workspace-quota" role="status"></p><button id="workspace-takeover" class="btn">Take over editing</button>
         <button id="workspace-reconcile" class="btn">Check remote operation</button>
         <button id="workspace-delete" class="btn danger">Delete workspace</button>
@@ -230,7 +247,7 @@ pub async fn workspace_view(
         escape(&workspace),
         escape(&view.name)
     );
-    Ok(Html(layout("notebooks", &view.name, &principal, &body)).into_response())
+    Ok(Html(layout(base, "notebooks", &view.name, &principal, &body)).into_response())
 }
 
 pub async fn workspace_notebook_view(
@@ -238,6 +255,7 @@ pub async fn workspace_notebook_view(
     headers: HeaderMap,
     Path((workspace, checkout, notebook)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let service = state
         .durable_workspaces
         .as_ref()
@@ -260,8 +278,8 @@ pub async fn workspace_notebook_view(
         repository: &repository,
         head: &draft.head,
     };
-    let body = notebook_body(&draft.notebook, &draft.revision, None, Some(&context));
-    Ok(Html(layout("notebooks", &draft.notebook.title, &principal, &format!("<div class=\"durable-workspace\"><ul id=\"workspace-open-tabs\" aria-label=\"Open notebooks\"></ul>{body}</div>"))).into_response())
+    let body = notebook_body(base, &draft.notebook, &draft.revision, None, Some(&context));
+    Ok(Html(layout(base, "notebooks", &draft.notebook.title, &principal, &format!("<div class=\"durable-workspace\"><ul id=\"workspace-open-tabs\" aria-label=\"Open notebooks\"></ul>{body}</div>"))).into_response())
 }
 
 struct DurableNotebookContext<'a> {
@@ -277,14 +295,15 @@ pub async fn index(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     if state.durable_workspaces.is_some() {
-        return Ok(Redirect::to("/workspaces").into_response());
+        return Ok(Redirect::to(&with_base(base, "/workspaces")).into_response());
     }
     if !state.local_notebooks_enabled() {
         return Err(CoreError::Unauthorized("team notebook context required".into()).into());
     }
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     let ids = state.owned_notebooks(&principal.subject).await?;
@@ -300,7 +319,7 @@ pub async fn index(
                     .unwrap_or_default();
                 format!(
                     "<div class=\"panel\"><div class=\"panel-body\">pick up where you left off: \
-                     <a href=\"/notebooks/{id}\">{id}</a>{cell}</div></div>",
+                     <a href=\"{base}/notebooks/{id}\">{id}</a>{cell}</div></div>",
                     id = escape(&notebook)
                 )
             }
@@ -313,7 +332,7 @@ pub async fn index(
     for id in &ids {
         let id = escape(id);
         cards.push_str(&format!(
-            "<a class=\"card\" href=\"/notebooks/{id}\"><h3>{id}</h3>\
+            "<a class=\"card\" href=\"{base}/notebooks/{id}\"><h3>{id}</h3>\
              <span class=\"status\">open notebook</span></a>"
         ));
     }
@@ -331,7 +350,7 @@ pub async fn index(
          <button class=\"btn primary\">Create</button></form></div>{resume}{notebooks}",
         subject = escape(&principal.subject),
     );
-    Ok(Html(layout("notebooks", "aster", &principal, &body)).into_response())
+    Ok(Html(layout(base, "notebooks", "aster", &principal, &body)).into_response())
 }
 
 pub async fn notebook_view(
@@ -339,18 +358,26 @@ pub async fn notebook_view(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     if !state.local_notebooks_enabled() {
         return Err(CoreError::Unauthorized("team notebook context required".into()).into());
     }
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     let snapshot = state
         .owned_notebook_snapshot(&id, &principal.subject)
         .await?;
-    let body = notebook_body(&snapshot.notebook, &snapshot.content_revision, None, None);
+    let body = notebook_body(
+        base,
+        &snapshot.notebook,
+        &snapshot.content_revision,
+        None,
+        None,
+    );
     Ok(Html(layout(
+        base,
         "notebooks",
         &snapshot.notebook.title,
         &principal,
@@ -371,6 +398,7 @@ pub async fn team_notebook_view(
     Path((team, id)): Path<(String, String)>,
     Query(query): Query<TeamNotebookQuery>,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let personal = match query.workspace.as_deref() {
         None | Some("session") => false,
         Some("personal") => true,
@@ -386,12 +414,14 @@ pub async fn team_notebook_view(
     let snapshot = store.snapshot(&id).await?;
     let workspace = if personal { "personal" } else { "session" };
     let body = notebook_body(
+        base,
         &snapshot.notebook,
         &snapshot.content_revision,
         Some((&team, workspace)),
         None,
     );
     Ok(Html(layout(
+        base,
         "notebooks",
         &snapshot.notebook.title,
         &principal,
@@ -405,8 +435,8 @@ async fn browser_principal(state: &AppState, headers: &HeaderMap) -> Option<aste
     principal(state, headers).await.ok()
 }
 
-fn sign_in_redirect() -> Response {
-    Redirect::to("/login").into_response()
+fn sign_in_redirect(base: &str) -> Response {
+    Redirect::to(&with_base(base, "/login")).into_response()
 }
 
 fn set_cookie(response: &mut Response, value: &str) {
@@ -417,6 +447,7 @@ fn set_cookie(response: &mut Response, value: &str) {
 }
 
 fn notebook_body(
+    base: &str,
     notebook: &Notebook,
     content_revision: &str,
     team_context: Option<(&str, &str)>,
@@ -492,7 +523,7 @@ fn notebook_body(
 
     let (crumb, sync_button, context_attributes) = match (durable_context, team_context) {
         (Some(context), _) => (
-            format!("<a href=\"/workspaces/{}\">workspace</a> / {} / <code id=\"workspace-branch\">{}</code> /", escape(context.workspace), escape(context.repository), escape(context.branch)),
+            format!("<a href=\"{base}/workspaces/{}\">workspace</a> / {} / <code id=\"workspace-branch\">{}</code> /", escape(context.workspace), escape(context.repository), escape(context.branch)),
             r#"<details id="workspace-git-panel" class="workspace-git-panel">
               <summary>Git &amp; branch</summary>
               <div class="workspace-git-content">
@@ -518,7 +549,7 @@ fn notebook_body(
             format!(" data-durable-workspace=\"{}\" data-checkout=\"{}\" data-checkout-version=\"{}\" data-branch=\"{}\" data-head=\"{}\"", escape(context.workspace), escape(context.checkout), context.version, escape(context.branch), escape(context.head)),
         ),
         (None, Some((team, workspace))) => {
-            let path = format!("/teams/{}/notebooks/{}", escape(team), escape(&notebook.id));
+            let path = format!("{base}/teams/{}/notebooks/{}", escape(team), escape(&notebook.id));
             (
                 format!(
                     "team {} / <a href=\"{path}?workspace=session\">Session</a> · \
@@ -534,7 +565,7 @@ fn notebook_body(
             )
         }
         (None, None) => (
-            "<a href=\"/\">notebooks</a> /".to_owned(),
+            format!("<a href=\"{base}/\">notebooks</a> /"),
             "",
             String::new(),
         ),
@@ -553,7 +584,7 @@ fn notebook_body(
          <button type=\"button\" class=\"btn primary\" data-action=\"save\">{save_label}</button>\
          {sync_button}\
          <button type=\"button\" class=\"btn\" id=\"chat-toggle\" aria-controls=\"chat-panel\" aria-expanded=\"false\">AI assistant</button>\
-         <a class=\"btn ghost\" href=\"/settings/llm#ai-models\">Manage models</a>\
+         <a class=\"btn ghost\" href=\"{base}/settings/llm#ai-models\">Manage models</a>\
          <div class=\"spacer\"></div>\
          <div class=\"nb-settings\">\
          <div id=\"notebook-data\"></div>\
@@ -602,7 +633,7 @@ fn notebook_body(
         title = escape(&notebook.title),
         content_revision = escape(content_revision),
         notebook_engine = escape(&notebook_engine),
-        contract_context = contract_context(),
+        contract_context = contract_context(base),
     )
 }
 
@@ -646,7 +677,7 @@ fn set_oidc_cookie(response: &mut Response, state: &AppState, value: &str, max_a
 /// no identity provider is configured.
 pub async fn login(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
     let Some(identity) = state.identity.as_ref() else {
-        return Ok(Redirect::to("/dev-login").into_response());
+        return Ok(Redirect::to(&with_base(&state.config.base_path, "/dev-login")).into_response());
     };
     let handshake = identity.begin().await?;
     if !safe_cookie_value(&handshake.state) {
@@ -755,7 +786,7 @@ async fn redeem_callback(
         )
         .await?;
 
-    let mut response = Redirect::to("/").into_response();
+    let mut response = Redirect::to(&with_base(&state.config.base_path, "/")).into_response();
     let secure = if secure_cookies(state) {
         "; Secure"
     } else {
@@ -779,7 +810,7 @@ pub async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
             tracing::error!(%error, "session revoke failed");
         }
     }
-    let mut response = Redirect::to("/login").into_response();
+    let mut response = Redirect::to(&with_base(&state.config.base_path, "/login")).into_response();
     let secure = if secure_cookies(&state) {
         "; Secure"
     } else {
@@ -799,8 +830,9 @@ pub async fn catalog(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     let body = format!(
@@ -813,19 +845,19 @@ pub async fn catalog(
          <div id=\"catalog-search-results\" class=\"catalog-search-results\" hidden></div></div>\
          <div id=\"catalog-tree\" role=\"tree\"></div>\
          <p id=\"catalog-nav-status\" class=\"status\" role=\"status\"></p>\
-         <a class=\"btn ghost\" href=\"/contracts\">Contracts and query context</a>\
-         <a class=\"btn ghost\" href=\"/catalog/inventory\">Physical inventory</a>\
+         <a class=\"btn ghost\" href=\"{base}/contracts\">Contracts and query context</a>\
+         <a class=\"btn ghost\" href=\"{base}/catalog/inventory\">Physical inventory</a>\
          </aside>\
          <section class=\"catalog-detail\" id=\"catalog-detail\" aria-live=\"polite\">\
          <div class=\"empty\">Select a catalog, schema or table.</div>\
          </section></div>",
         docs = if state.catalog_assets.is_some() { "enabled" } else { "disabled" },
     );
-    Ok(Html(layout("catalog", "catalog", &principal, &body)).into_response())
+    Ok(Html(layout(base, "catalog", "catalog", &principal, &body)).into_response())
 }
 
-fn contract_context() -> String {
-    "<section id=\"contract-context\" class=\"panel\" aria-label=\"Contract query context\">\
+fn contract_context(base: &str) -> String {
+    format!("<section id=\"contract-context\" class=\"panel\" aria-label=\"Contract query context\">\
      <div class=\"panel-body\"><h1>Contracts and query context</h1>\
      <p>Start with declared meaning from compiled ODCS 3.2 contracts. Observation and execution require separate access.</p>\
      <label for=\"contract-selection\">Declared contract</label>\
@@ -842,19 +874,20 @@ fn contract_context() -> String {
      <p>Review is manual: it does not validate SQL or execute it. No joins, aggregates or physical identifiers are inferred. \
      AI contract assistance and exports are not available here.</p>\
      <div id=\"contract-review\" aria-live=\"polite\"></div>\
-     <a href=\"/catalog/physical\">Physical catalogs (expert observation)</a></div></section>".into()
+     <a href=\"{base}/catalog/physical\">Physical catalogs (expert observation)</a></div></section>")
 }
 
 pub async fn physical_catalog(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     if state.compiled_contracts.is_some() {
-        return Ok(Redirect::to("/catalog").into_response());
+        return Ok(Redirect::to(&with_base(base, "/catalog")).into_response());
     }
 
     let mut body = String::from(
@@ -894,7 +927,7 @@ pub async fn physical_catalog(
                         &namespace.segments,
                     )?;
                     let token = namespace_token(&segments)?;
-                    let url = escape(&catalog_path(&[&id, &token]));
+                    let url = escape(&catalog_path(base, &[&id, &token]));
                     body.push_str(&format!(
                         "<li><a href=\"{url}\">{name}</a></li>",
                         name = escape(&namespace.name)
@@ -909,15 +942,16 @@ pub async fn physical_catalog(
         }
         body.push_str("</div></div>");
     }
-    Ok(Html(layout("catalog", "catalog", &principal, &body)).into_response())
+    Ok(Html(layout(base, "catalog", "catalog", &principal, &body)).into_response())
 }
 
 pub async fn catalog_inventory_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     let mut body = String::from("<section class=\"panel\" aria-label=\"Physical inventory\"><h1>Catalog inventory</h1><p>Physical presence, admitted contracts and declared semantics are independent. Query-target authorization is not yet enforced by this inventory.</p>");
@@ -953,9 +987,10 @@ pub async fn catalog_inventory_page(
         }
     }
     body.push_str("</section><details open><summary>Authorized contract artifacts and query context (not physical inventory)</summary>");
-    body.push_str(&contract_context());
+    body.push_str(&contract_context(base));
     body.push_str("</details>");
     Ok(Html(layout(
+        base,
         "catalog",
         "contracts and query context",
         &principal,
@@ -968,16 +1003,18 @@ pub async fn contracts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     if state.compiled_contracts.is_some() {
         return Ok(Html(layout(
+            base,
             "contracts",
             "contracts and query context",
             &principal,
-            &contract_context(),
+            &contract_context(base),
         ))
         .into_response());
     }
@@ -1021,7 +1058,7 @@ pub async fn contracts(
         }
         body.push_str("</div></div>");
     }
-    Ok(Html(layout("contracts", "contracts", &principal, &body)).into_response())
+    Ok(Html(layout(base, "contracts", "contracts", &principal, &body)).into_response())
 }
 
 pub async fn catalog_namespace(
@@ -1029,8 +1066,9 @@ pub async fn catalog_namespace(
     headers: HeaderMap,
     Path((id, namespace)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     crate::require_catalog_metadata(&state, &id)?;
@@ -1041,7 +1079,7 @@ pub async fn catalog_namespace(
     let mut items = String::new();
     for descriptor in &tables {
         let table = &descriptor.table;
-        let url = escape(&catalog_path(&[&id, &namespace, &table.name]));
+        let url = escape(&catalog_path(base, &[&id, &namespace, &table.name]));
         items.push_str(&format!(
             "<li data-name=\"{name}\"><a href=\"{url}\">{name}</a> \
              <span class=\"muted\">{format}</span></li>",
@@ -1053,7 +1091,7 @@ pub async fn catalog_namespace(
         items.push_str("<li class=\"status\">no tables</li>");
     }
     let body = format!(
-        "<p class=\"crumb\"><a href=\"/catalog\">catalog</a> / {catalog}</p>\
+        "<p class=\"crumb\"><a href=\"{base}/catalog\">catalog</a> / {catalog}</p>\
          <div class=\"page-head\"><div><h1>{namespace}</h1>\
          <p class=\"status\">{count} table(s)</p></div><div class=\"spacer\"></div>\
          <input placeholder=\"filter tables\" oninput=\"filterList(this)\"></div>\
@@ -1063,6 +1101,7 @@ pub async fn catalog_namespace(
         count = tables.len(),
     );
     Ok(Html(layout(
+        base,
         "catalog",
         &format!("{id}/{namespace}"),
         &principal,
@@ -1076,8 +1115,9 @@ pub async fn catalog_table(
     headers: HeaderMap,
     Path((id, namespace, table)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
     crate::require_catalog_metadata(&state, &id)?;
@@ -1097,7 +1137,7 @@ pub async fn catalog_table(
             .into_iter()
             .find(|entry| entry.table.name == table)
             .ok_or_else(|| CoreError::NotFound("unknown table".into()))?;
-    let namespace_url = escape(&catalog_path(&[&id, &namespace]));
+    let namespace_url = escape(&catalog_path(base, &[&id, &namespace]));
     if !descriptor.schema_available {
         let body = format!(
             "<p class=\"crumb\"><a href=\"{namespace_url}\">{namespace}</a></p>\
@@ -1117,6 +1157,7 @@ pub async fn catalog_table(
             ),
         );
         return Ok(Html(layout(
+            base,
             "catalog",
             &format!("{id}/{namespace}/{table}"),
             &principal,
@@ -1137,7 +1178,7 @@ pub async fn catalog_table(
         ));
     }
     let body = format!(
-        "<p class=\"crumb\"><a href=\"/catalog\">catalog</a> / \
+        "<p class=\"crumb\"><a href=\"{base}/catalog\">catalog</a> / \
          <a href=\"{namespace_url}\">{namespace}</a></p>\
          <div class=\"page-head\"><div><h1>{table}</h1>\
          <p class=\"status\">{count} column(s)</p></div>\
@@ -1151,6 +1192,7 @@ pub async fn catalog_table(
         count = schema.columns.len(),
     );
     Ok(Html(layout(
+        base,
         "catalog",
         &format!("{id}/{namespace}/{table}"),
         &principal,
@@ -1165,15 +1207,16 @@ pub async fn llm_settings(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    let base = &state.config.base_path;
     let Some(principal) = browser_principal(&state, &headers).await else {
-        return Ok(sign_in_redirect());
+        return Ok(sign_in_redirect(base));
     };
     let body = format!(
         "<section id=\"ai-registry\" data-subject=\"{}\" aria-label=\"AI workspace\">\
          <p role=\"status\">Loading skills and models…</p></section>",
         escape(&principal.subject),
     );
-    Ok(Html(layout("ai", "AI workspace", &principal, &body)).into_response())
+    Ok(Html(layout(base, "ai", "AI workspace", &principal, &body)).into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -1200,7 +1243,7 @@ pub async fn dev_login(
         )
             .into_response();
     }
-    let mut response = Redirect::to("/").into_response();
+    let mut response = Redirect::to(&with_base(&state.config.base_path, "/")).into_response();
     for (name, value) in [("aster_subject", &subject), ("aster_roles", &roles)] {
         let cookie = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax");
         match cookie.parse() {
@@ -1245,7 +1288,7 @@ mod tests {
                 {"id":"c1","sql":"%md\n# Notes","engine":null}]
         }))
         .unwrap();
-        let body = super::notebook_body(&notebook, "revision", None, None);
+        let body = super::notebook_body("", &notebook, "revision", None, None);
         assert!(
             body.contains("data-action=\"run\" hidden"),
             "saved Markdown must retain a hidden Run control that conversion can reveal"
@@ -1266,7 +1309,7 @@ mod tests {
             head: "0123456789abcdef",
             version: 1,
         };
-        let body = super::notebook_body(&notebook, "draft:one", None, Some(&context));
+        let body = super::notebook_body("", &notebook, "draft:one", None, Some(&context));
         let panel = body
             .split("<details id=\"workspace-git-panel\"")
             .nth(1)
@@ -1307,5 +1350,27 @@ mod tests {
         assert!(!safe_cookie_value("alice\r\nSet-Cookie: x=1"));
         assert!(!safe_cookie_value(""));
         assert!(!safe_cookie_value(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn base_path_prefixes_shell_and_nav_links() {
+        let principal = aster_core::Principal {
+            subject: "alice".into(),
+            roles: vec![],
+            groups: vec![],
+            user_uuid: None,
+        };
+        let shell = super::layout("/aster", "catalog", "catalog", &principal, "");
+        assert!(shell.contains("href=\"/aster/catalog\""), "{shell}");
+        assert!(shell.contains("href=\"/aster/logout\""), "{shell}");
+        assert!(shell.contains("src=\"/aster/assets/marked.js\""), "{shell}");
+        assert!(shell.contains("window.ASTER_BASE=\"/aster\""), "{shell}");
+        let nest = super::nav("/aster", "catalog", &[("catalog", "/catalog", "catalog")]);
+        assert!(nest.contains("href=\"/aster/catalog\""), "{nest}");
+        let root = super::layout("", "catalog", "catalog", &principal, "");
+        assert!(root.contains("href=\"/catalog\""), "{root}");
+        assert!(root.contains("window.ASTER_BASE=\"\""), "{root}");
+        assert_eq!(super::with_base("", "/x"), "/x");
+        assert_eq!(super::with_base("/aster", "/x"), "/aster/x");
     }
 }

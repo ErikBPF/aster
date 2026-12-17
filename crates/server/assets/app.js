@@ -2,6 +2,12 @@
 // status line, so every entry point tolerates the elements it needs being
 // absent.
 
+// A gateway can mount the app under a path prefix (ASTER_BASE_PATH). Resolve
+// every root-absolute URL through this helper so fetch, links and redirects
+// follow the mount.
+const B = window.ASTER_BASE || '';
+const u = (path) => B + path;
+
 const nbNode = document.getElementById('nb');
 const nb = nbNode ? JSON.parse(nbNode.textContent) : null;
 const team = nbNode?.dataset.team || null;
@@ -56,7 +62,7 @@ if (document.getElementById('contract-context')) {
     reviewButton.disabled = true;
   }
   async function rpc(method, body) {
-    const response = await fetch('/aster.v1.Aster/' + method, {
+    const response = await fetch(u('/aster.v1.Aster/' + method), {
       method: 'POST', cache: 'no-store',
       headers: {'content-type': 'application/json', 'connect-protocol-version': '1'},
       body: JSON.stringify(body),
@@ -262,7 +268,7 @@ async function loadEngines() {
   markLegacyEngine();
   notebookEngine.disabled = true;
   try {
-    const response = await fetch('/api/engines', {cache: 'no-store'});
+    const response = await fetch(u('/api/engines'), {cache: 'no-store'});
     if (!response.ok) throw new Error('Engine choices unavailable');
     const choices = await response.json();
     fillEngines(notebookEngine, current, new Map(choices.map((entry) => [entry.id, entry])));
@@ -442,7 +448,7 @@ async function initNotebookContext() {
     loadNotebookContext(root, '', true);
   });
   try {
-    catalogsPromise ||= fetch('/api/catalogs', {cache: 'no-store'}).then(async (response) => {
+    catalogsPromise ||= fetch(u('/api/catalogs'), {cache: 'no-store'}).then(async (response) => {
       if (!response.ok) throw new Error(response.status === 403 ? 'Catalog access denied.' : 'Catalog choices unavailable.');
       return response.json();
     });
@@ -486,7 +492,7 @@ async function loadNotebookContext(root, currentSchema, changed = false) {
   updateDataLabel(root);
   if (!catalog.value) return;
   try {
-    const namespaces = await fetch('/api/catalogs/' + encodeURIComponent(catalog.value) + '/namespaces', {cache: 'no-store'});
+    const namespaces = await fetch(u('/api/catalogs/' + encodeURIComponent(catalog.value) + '/namespaces'), {cache: 'no-store'});
     if (!namespaces.ok) throw new Error(namespaces.status === 403 ? 'Schema access denied.' : 'Schemas unavailable.');
     const schemas = await namespaces.json();
     if (contextGeneration.get(root) !== generation) return;
@@ -1087,7 +1093,7 @@ async function run(btn) {
       response = new Response(JSON.stringify({columns:result.columns || [],
         rows:(result.rowsJson || []).map(row => JSON.parse(row)), truncated:result.truncated}));
     } else {
-    response = await fetch('/api/query', {
+    response = await fetch(u('/api/query'), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ sql: cellSource(area.value), engine, notebook: nb.id, cell: cell.dataset.id,
@@ -1183,7 +1189,7 @@ async function save(silent = false) {
 
 function notebookPath() {
   const id = encodeURIComponent(nb.id);
-  return team ? '/api/teams/' + encodeURIComponent(team) + '/notebooks/' + id : '/api/notebooks/' + id;
+  return u(team ? '/api/teams/' + encodeURIComponent(team) + '/notebooks/' + id : '/api/notebooks/' + id);
 }
 
 function workspaceHeader() {
@@ -1238,7 +1244,7 @@ function initModelChoice(panel) {
   });
   const note = document.createElement('p'); note.className = 'status';
   note.textContent = 'Shared by notebook and cell assistants. Changing AI model sends this history to that model. If no models are available, ask an administrator for access or register one if permitted.';
-  const link = document.createElement('a'); link.href = '/settings/llm#ai-models'; link.textContent = 'Manage models';
+  const link = document.createElement('a'); link.href = u('/settings/llm#ai-models'); link.textContent = 'Manage models';
   popup.append(note, link);
   updateModelLabels();
 }
@@ -1251,7 +1257,7 @@ async function loadHelpers() {
   helperSelect.replaceChildren(new Option('Loading AI models…', ''));
   try {
     const url = notebookPath() + '/helper';
-    const [list, choice] = await Promise.all([fetch('/api/llm'), fetch(url, { headers: workspaceHeader() })]);
+    const [list, choice] = await Promise.all([fetch(u('/api/llm')), fetch(url, { headers: workspaceHeader() })]);
     if (!list.ok || !choice.ok) throw new Error('AI model selection unavailable');
     helpers = await list.json();
     const preference = await choice.json();
@@ -1354,7 +1360,7 @@ if (helperSelect) {
 async function recordNotebook() {
   if (team || durable) return;
   try {
-    const response = await fetch('/api/state');
+    const response = await fetch(u('/api/state'));
     if (!response.ok) return;
     const state = await response.json();
     if (state.notebook !== nb.id) recordState(null, null);
@@ -1369,7 +1375,7 @@ function recordState(cell, engine) {
     pendingState = { cell, engine };
     return;
   }
-  fetch('/api/state', {
+  fetch(u('/api/state'), {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ notebook: nb.id, cell, engine }),
@@ -1409,12 +1415,12 @@ async function createNotebook(event) {
   const input = document.getElementById('new-id');
   const id = input.value.trim();
   if (!id) return;
-  const response = await fetch('/api/notebooks/' + encodeURIComponent(id), {
+  const response = await fetch(u('/api/notebooks/' + encodeURIComponent(id)), {
     method: 'PUT',
     headers: { 'content-type': 'application/json', 'if-none-match': '*' },
     body: JSON.stringify({ id, title: id, cells: [{ id: 'c1', sql: 'SELECT 1', engine: null }] }),
   });
-  if (response.ok) location.href = '/notebooks/' + encodeURIComponent(id);
+  if (response.ok) location.href = u('/notebooks/' + encodeURIComponent(id));
   else status('create failed: ' + (await response.json().catch(() => ({}))).error);
 }
 
@@ -1495,7 +1501,7 @@ async function requestComplete(area) {
   let items;
   try {
     const res = await fetch(
-      '/api/sql/complete?sql=' + encodeURIComponent(source.slice(0, caret)),
+      u('/api/sql/complete?sql=' + encodeURIComponent(source.slice(0, caret))),
     );
     if (!current()) return;
     if (!res.ok) return closeComplete();
@@ -1587,7 +1593,7 @@ let activeChatSession = null;
 async function chatRpc(method, body) {
   if (durable) throw new Error('The assistant is unavailable in recoverable workspaces.');
   if (team) body = { ...body, team, workspace };
-  const response = await fetch('/aster.v1.Aster/' + method, {
+  const response = await fetch(u('/aster.v1.Aster/' + method), {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'connect-protocol-version': '1' },
     body: JSON.stringify(body),
@@ -2340,7 +2346,7 @@ if (cellsRoot) {
 
 /* Recoverable drafts and explicit Git publication share one serialized editor queue. */
 async function workspaceRpc(method, body) {
-  const response = await fetch('/aster.v1.Aster/' + method, {
+  const response = await fetch(u('/aster.v1.Aster/' + method), {
     method:'POST', headers:{'content-type':'application/json', 'connect-protocol-version':'1'},
     body:JSON.stringify(body),
   });
@@ -2531,7 +2537,7 @@ if (durable) {
 }
 
 function workspaceNotebookPath(workspaceId, checkout, notebook) {
-  return '/workspaces/' + [workspaceId, checkout].map(encodeURIComponent).join('/') + '/notebooks/' + encodeURIComponent(notebook);
+  return u('/workspaces/' + [workspaceId, checkout].map(encodeURIComponent).join('/') + '/notebooks/' + encodeURIComponent(notebook));
 }
 
 function workspaceSubmit(form, operation) {
@@ -2591,7 +2597,7 @@ function renderWorkspaceTabs(root, workspaceId, state, writer) {
           await workspaceRpc('SaveWorkspaceLayout', {workspace:workspaceId, writerToken:writer.token, epoch:writer.epoch,
             expectedVersion:state.layoutVersion || '0', layoutJson:JSON.stringify({tabs, active:active < 0 ? null : active})});
           if (durable && durable.checkout === tab.checkout && nb.id === tab.notebook) {
-            location.assign('/workspaces/' + encodeURIComponent(workspaceId));
+            location.assign(u('/workspaces/' + encodeURIComponent(workspaceId)));
           } else location.reload();
         } catch (error) { status(error.message); close.disabled = false; }
       });
@@ -2605,7 +2611,7 @@ const workspaceCreate = document.getElementById('workspace-create');
 if (workspaceCreate) workspaceSubmit(workspaceCreate, async () => {
   const view = await workspaceRpc('CreateWorkspace', {name:workspaceCreate.elements.name.value});
   rememberWorkspaceWriter(view);
-  location.assign('/workspaces/' + encodeURIComponent(view.id));
+  location.assign(u('/workspaces/' + encodeURIComponent(view.id)));
 });
 
 const dashboard = document.getElementById('workspace-dashboard');
@@ -2703,7 +2709,7 @@ if (dashboard) {
   });
   document.getElementById('workspace-delete').addEventListener('click', async () => {
     if (!confirm('Delete this workspace and its unpublished files and local commits?')) return;
-    try { await ready; await workspaceRpc('DeleteWorkspace', authority()); location.assign('/workspaces'); }
+    try { await ready; await workspaceRpc('DeleteWorkspace', authority()); location.assign(u('/workspaces')); }
     catch (error) { status(error.message); }
   });
 }
@@ -2753,7 +2759,7 @@ if (catalogPage) {
   let detailSeq = 0;
 
   async function catalogJson(url) {
-    const response = await fetch(url, {cache: 'no-store'});
+    const response = await fetch(u(url), {cache: 'no-store'});
     const value = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(value.error || value.message || 'catalog request failed');
     return value;
@@ -2773,7 +2779,7 @@ if (catalogPage) {
     if (catalog) params.set('catalog', catalog);
     if (namespace) params.set('namespace', namespace);
     if (table) params.set('table', table);
-    return '/catalog?' + params.toString();
+    return u('/catalog?' + params.toString());
   }
 
   function updateLocation() {
@@ -3072,7 +3078,7 @@ if (catalogPage) {
         if (currentDetail.entity.namespace) params.set('namespace', currentDetail.entity.namespace);
         if (currentDetail.entity.table) params.set('table', currentDetail.entity.table);
         const link = document.createElement('a');
-        link.href = '/api/catalog/asset?' + params.toString();
+        link.href = u('/api/catalog/asset?' + params.toString());
         link.target = '_blank';
         link.rel = 'noopener';
         const image = document.createElement('img');
@@ -3107,7 +3113,7 @@ if (catalogPage) {
     status.textContent = 'Saving…';
     const body = {...entity, markdown, expectedRevision: expectedRevision || null};
     try {
-      const response = await fetch('/api/catalog/docs', {
+      const response = await fetch(u('/api/catalog/docs'), {
         method: 'PUT',
         headers: {'content-type': 'application/json'},
         body: JSON.stringify(body),
@@ -3382,7 +3388,7 @@ if (catalogPage) {
 
 /* ---- AI registry ----------------------------------------------------- */
 async function aiRpc(method, body = {}) {
-  const response = await fetch('/aster.v1.Aster/' + method, {
+  const response = await fetch(u('/aster.v1.Aster/' + method), {
     method: 'POST', cache: 'no-store',
     headers: {'content-type': 'application/json', 'connect-protocol-version': '1'},
     body: JSON.stringify(body),
@@ -3434,7 +3440,7 @@ if (aiRegistry) {
     return [...new Set(value.split('\n').map(v => v.trim()).filter(Boolean))];
   }
   async function json(url, options = {}) {
-    const response = await fetch(url, {cache: 'no-store', ...options});
+    const response = await fetch(u(url), {cache: 'no-store', ...options});
     const value = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(value.error || value.message || 'Model request failed');
     return value;
@@ -4737,7 +4743,7 @@ async function showNotebookHistory() {
     if (!candidate || dirty || saving || generation !== editGeneration) {restore.disabled=true; message.textContent='Notebook changed; close history and save before previewing again.'; return;}
     restore.disabled=true; saving=true;
     try {
-      const response = await fetch('/aster.v1.Aster/RestoreNotebookRevision',{method:'POST',headers:{'content-type':'application/json','connect-protocol-version':'1'},
+      const response = await fetch(u('/aster.v1.Aster/RestoreNotebookRevision'),{method:'POST',headers:{'content-type':'application/json','connect-protocol-version':'1'},
         body:JSON.stringify({...scope, revision:versions.value, expectedContentRevision:expected})});
       if (!response.ok) {message.textContent=response.status===409 ? 'Restore conflict: notebook changed. Reload and review again; nothing was overwritten.' : 'Restore failed. No retry was attempted.'; candidate=null; return;}
       location.reload();

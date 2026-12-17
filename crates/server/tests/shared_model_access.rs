@@ -170,6 +170,7 @@ async fn fixture_with_conversations(
         personal_models_enabled: true,
         config: AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![],
             catalog_bindings: vec![],

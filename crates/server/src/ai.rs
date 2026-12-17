@@ -123,7 +123,11 @@ pub(crate) async fn put_config_form(
         form.api_key,
     )
     .await?;
-    Ok(axum::response::Redirect::to("/settings/llm").into_response())
+    Ok(axum::response::Redirect::to(&crate::web::with_base(
+        &state.config.base_path,
+        "/settings/llm",
+    ))
+    .into_response())
 }
 
 /// The settings form names the helper, so one route both adds and edits.
@@ -143,7 +147,11 @@ pub(crate) async fn remove_config_form(
 ) -> Result<axum::response::Response, ApiError> {
     let principal = principal(&state, &headers).await?;
     state.llm.remove(&principal.subject, &id).await?;
-    Ok(axum::response::Redirect::to("/settings/llm").into_response())
+    Ok(axum::response::Redirect::to(&crate::web::with_base(
+        &state.config.base_path,
+        "/settings/llm",
+    ))
+    .into_response())
 }
 
 #[derive(Deserialize)]

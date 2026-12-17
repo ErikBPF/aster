@@ -132,6 +132,7 @@ async fn setup_with(
         exchanges: Arc::new(InMemoryExchanges::default()),
         config: AppConfig {
             bind: "".into(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![],
             catalog_bindings: vec![CatalogBindingConfig {

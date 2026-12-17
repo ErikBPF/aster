@@ -105,6 +105,7 @@ fn test_app() -> (Router, Arc<AtomicUsize>) {
         personal_models_enabled: true,
         config: AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![EngineConfig {
                 id: "fixture".into(),
                 kind: "mock".into(),

@@ -622,6 +622,7 @@ mod team_git_boot_tests {
         }
         let config = AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![],
             catalog_bindings: vec![],
@@ -704,6 +705,7 @@ mod team_git_boot_tests {
         }
         let state = build_state(AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![],
             catalog_bindings: vec![],
@@ -770,6 +772,7 @@ mod team_git_boot_tests {
         }
         let state = build_state(AppConfig {
             bind: String::new(),
+            base_path: String::new(),
             engines: vec![],
             catalogs: vec![],
             catalog_bindings: vec![],
@@ -2888,8 +2891,9 @@ pub fn app(state: Arc<AppState>) -> Router {
     // gRPC, Connect and gRPC-Web all arrive on the same router, so the proto in
     // `proto/aster.proto` is the only endpoint declaration. Unknown paths still
     // fall through to a 404 from the Connect router.
+    let base = state.config.base_path.clone();
     let rpc = api::router(Arc::clone(&state)).into_axum_service();
-    Router::new()
+    let router = Router::new()
         .route("/", get(web::index))
         .route("/workspaces", get(web::workspace_index))
         .route("/workspaces/{workspace}", get(web::workspace_view))
@@ -3010,7 +3014,15 @@ pub fn app(state: Arc<AppState>) -> Router {
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
         .fallback_service(rpc)
-        .with_state(state)
+        .with_state(state);
+    // A path-preserving gateway forwards `/aster/...` unchanged; mount the whole
+    // surface — routes and the Connect fallback — under the prefix so every path
+    // matches.
+    if base.is_empty() {
+        router
+    } else {
+        Router::new().nest(&base, router)
+    }
 }
 
 /// The public router with the request recorder attached. `run` and the tests
