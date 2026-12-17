@@ -93,8 +93,9 @@ minikube. Pin a digest for a release.
    install, monitoring, persistence and known limitations.
 3. Run `just release-check` on a clean checkout.
 4. Commit, tag `v<version>`, push the tag, and attach `dist/aster-<version>.tgz` to the
-   GitHub release. The release workflow publishes `docker.io/erikbogado/aster:<tag>`
-   (using repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`) and pushes the
+   GitHub release. The release workflow publishes the multi-platform
+   `docker.io/erikbogado/aster:<tag>` (`linux/amd64` and `linux/arm64`, using
+   repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`) and pushes the
    Helm chart to `oci://ghcr.io/erikbpf/charts` for Artifact Hub indexing.
 5. Record the image digest in the release notes. Never reuse a tag.
 

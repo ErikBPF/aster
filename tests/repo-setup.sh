@@ -106,6 +106,13 @@ check "the release workflow publishes image and OCI chart on version tags" \
     awk "/^  chart:/ { chart = 1 } chart && /^    needs: image\$/ { found = 1 } END { exit !found }" .github/workflows/release.yml
     ! grep -Eq "uses:.*@(v|main|master)" .github/workflows/release.yml
   '
+check "the release workflow publishes multi-architecture images" \
+  bash -c '
+    set -euo pipefail
+    grep -Fq "uses: docker/setup-qemu-action@" .github/workflows/release.yml
+    grep -Fq "platforms: arm64" .github/workflows/release.yml
+    grep -Fq "platforms: linux/amd64,linux/arm64" .github/workflows/release.yml
+  '
 check "the chart carries Artifact Hub metadata" \
   contains charts/aster/Chart.yaml 'artifacthub.io/category: data-processing'
 check "the chart carries an Artifact Hub license" \

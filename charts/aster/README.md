@@ -5,17 +5,17 @@ The chart is self-contained for a private cluster: a default install renders its
 own PostgreSQL and Secret, pulls the Valkey subchart, and uses public upstream
 images. Read [known limitations](#known-limitations) before installing.
 
-Release `0.1.1` targets Kubernetes 1.27 or newer.
+Release `0.1.2` targets Kubernetes 1.27 or newer.
 
 ## Install and open
 
 The published chart defaults to the Docker Hub image
-`docker.io/erikbogado/aster:v0.1.1` and is available from the OCI chart
-repository used by Artifact Hub:
+`docker.io/erikbogado/aster:v0.1.2` (`linux/amd64` and `linux/arm64`) and is
+available from the OCI chart repository used by Artifact Hub:
 
 ```sh
 helm upgrade --install aster oci://ghcr.io/erikbpf/charts/aster \
-  --version 0.1.1 --namespace aster --create-namespace
+  --version 0.1.2 --namespace aster --create-namespace
 kubectl -n aster port-forward --address 127.0.0.1 svc/aster-server 8080:80
 ```
 
@@ -93,7 +93,7 @@ endpoints are placeholders until you supply reachable services.
 
 | Value | Default and why |
 |---|---|
-| `image.repository` / `tag` / `digest` | `docker.io/erikbogado/aster` / `v0.1.1` / `""` (published image; `just chart-install` overrides to `aster-server:local`). `digest` wins over the tag when set |
+| `image.repository` / `tag` / `digest` | `docker.io/erikbogado/aster` / `v0.1.2` / `""` (published multi-platform image; `just chart-install` overrides to `aster-server:local`). `digest` wins over the tag when set |
 | `imagePullSecrets` | `[]`; applied to the server and controller only |
 | `postgres.enabled` | `true`. Set `false` only with `database.host` and `secrets.existingSecret` |
 | `postgres.persistence.*` | `enabled: true`, `1Gi`, cluster default class |
@@ -126,7 +126,7 @@ Engine and catalog pools are lists; ordering defines the default entry.
 
 ```bash
 just chart-lint        # helm lint + dependency build + scenario renders + kubeconform
-just chart-package     # dist/aster-0.1.1.tgz
+just chart-package     # dist/aster-0.1.2.tgz
 ```
 
 `just chart-lint` renders defaults, OIDC+Ingress, a multi-segment base path,
@@ -137,8 +137,9 @@ and existing Secret, and asserts the unsupported combinations fail.
 
 Pushing a `v<version>` tag runs `.github/workflows/release.yml`. The workflow
 requires repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, publishes
-`docker.io/erikbogado/aster:<tag>` and `:latest`, packages the chart and pushes
-it to `oci://ghcr.io/erikbpf/charts`. Register that OCI repository once in
+the multi-platform `docker.io/erikbogado/aster:<tag>` and `:latest` for
+`linux/amd64` and `linux/arm64`, packages the chart and pushes it to
+`oci://ghcr.io/erikbpf/charts`. Register that OCI repository once in
 Artifact Hub to list it; the chart annotations supply its metadata. After the
 first publication, add `artifacthub-repo.yml` with the repository ID and push
 it as the OCI `artifacthub.io` artifact to claim ownership. The chart `version`
@@ -162,5 +163,6 @@ and `appVersion` must match the tag without the leading `v`.
   `restricted` Pod Security namespace. Its data lives at the claim root by
   default; set `postgres.persistence.subPath` for a CSI volume with
   `lost+found`, and move existing data into that subdirectory before upgrading.
-- Images and charts are unsigned and built for `linux/amd64`; pin the image
-  digest and verify provenance for shared deployments.
+- Images and charts are unsigned; the Docker Hub image is built for
+  `linux/amd64` and `linux/arm64`. Pin the image digest and verify provenance
+  for shared deployments.
