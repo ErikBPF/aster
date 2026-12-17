@@ -4,6 +4,21 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [0.1.2] - 2026-12-17
+
+Patch release publishing multi-architecture images.
+
+### Changed
+
+- Release workflow builds and publishes `docker.io/erikbogado/aster` for
+  `linux/amd64` and `linux/arm64`; `v0.1.2` and `latest` share the
+  multi-platform image index.
+- Helm chart version `0.1.2` defaults to the `v0.1.2` image.
+
+### Known limitations
+
+See [the 0.1.2 release notes](docs/releases/v0.1.2.md#known-limitations).
+
 ## [0.1.1] - 2026-12-17
 
 First non-prerelease release adding configurable base-path deployment.
