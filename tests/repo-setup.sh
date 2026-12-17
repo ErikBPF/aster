@@ -90,6 +90,7 @@ check "the chart defaults to the Docker Hub image for its version" \
   '
 check "the local chart install overrides the published image and preserves existing values" \
   bash -c '
+    set -euo pipefail
     grep -q "image.repository=aster-server" justfile
     grep -q "image.tag=local" justfile
     grep -q -- "--reset-then-reuse-values" justfile
