@@ -4,7 +4,10 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
-## [Unreleased]
+## [0.1.6] - 2026-12-18
+
+Feature release letting a catalog hold no credential and authorize every browse
+as the signed-in user.
 
 ### Added
 
@@ -14,6 +17,22 @@ change configuration and data formats without a migration path.
   per-user authorization. A protected catalog that also carries a token or
   credential refuses startup, and a browse with no unexpired session token is
   refused rather than falling back to a server credential.
+- `features/protected-catalog.feature` beside the catalog and server crates with
+  executable tests, and `features/protected-catalog-chart.feature` with
+  `tests/protected-catalog-chart.sh` for the chart render. The new
+  `*_as` catalog methods default to the existing ones, so non-Polaris adapters
+  and every unprotected catalog behave exactly as before.
+- Only the Polaris adapter forwards the caller token, so `protected` is refused
+  at registration for every other kind rather than silently browsing without a
+  session.
+
+### Changed
+
+- Helm chart version `0.1.6` defaults to the `v0.1.6` image.
+
+### Known limitations
+
+See [the 0.1.6 release notes](docs/releases/v0.1.6.md#known-limitations).
 
 ## [0.1.5] - 2026-12-18
 
