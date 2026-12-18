@@ -4,6 +4,28 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [0.1.4] - 2026-12-18
+
+Feature release exposing the simulation switches a plain-HTTP query engine needs.
+
+### Added
+
+- `server.simMode` and `server.allowProtectedMetadata` set `ASTER_SIM_MODE` and
+  `ASTER_ALLOW_PROTECTED_METADATA`, so a StarRocks engine on a non-HTTPS endpoint
+  can keep a protected binding. The metadata policy requires simulation mode, and
+  the chart refuses it at render time otherwise. Development only: neither switch
+  replaces per-caller data policy.
+- `features/chart-sim-mode.feature` with `tests/chart-sim-mode.sh`, run by
+  `just chart-sim-mode-check` and included in `just ci`.
+
+### Changed
+
+- Helm chart version `0.1.4` defaults to the `v0.1.4` image.
+
+### Known limitations
+
+See [the 0.1.4 release notes](docs/releases/v0.1.4.md#known-limitations).
+
 ## [0.1.3] - 2026-12-17
 
 Patch release publishing multi-architecture images from native runners.
