@@ -22,6 +22,7 @@ Feature: Repository conventions and starting setup
 
   Scenario: The gate also runs on every push and pull request
     Then the test workflow runs the formatting, lint and test commands the gate runs
+    And it runs on every pull request, not a path-filtered subset
     And it installs the build-time tools the runner image does not ship
     And it restores the cargo cache before the gate and saves it whatever the outcome
     And every action it uses is pinned to a full commit SHA

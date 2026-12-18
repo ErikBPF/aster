@@ -43,6 +43,11 @@ check "devenv enterTest runs just" contains devenv.nix 'just ci'
 check "the test workflow exists" test -f .github/workflows/test.yml
 check "the test workflow runs on push and on pull requests" \
   bash -c 'grep -Eq "^  push:" .github/workflows/test.yml && grep -Eq "^  pull_request:" .github/workflows/test.yml'
+# An unfiltered pull request trigger: the scenario says every pull request, and
+# a `paths` filter silently skips a PR that touches only the workflow, the
+# contracts or the docs.
+check "the test workflow runs on every pull request, not a path-filtered subset" \
+  bash -c '! awk "/^on:/{f=1;next} f && /^[a-zA-Z]/{f=0} f" .github/workflows/test.yml | grep -Eq "^[[:space:]]+paths:"'
 check "the test workflow runs the commands the gate runs" \
   bash -c '
     set -euo pipefail

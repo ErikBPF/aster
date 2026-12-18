@@ -4,16 +4,9 @@ name: Test
 # first signal on a branch) and on pull requests.
 on:
   push:
+  # No `paths` filter: the contract is every pull request, and a filter would
+  # silently skip a PR that touches only the workflow, the contracts or the docs.
   pull_request:
-    paths:
-      - 'crates/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'devenv.nix'
-      - 'devenv.yaml'
-      - 'devenv.lock'
-      - 'docker/**'
   workflow_dispatch:
 
 permissions:
