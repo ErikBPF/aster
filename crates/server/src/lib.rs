@@ -1471,6 +1471,22 @@ pub(crate) async fn principal_with_session(
     ))
 }
 
+/// The caller's provider token value, when its session is verified and the
+/// token is unexpired. A protected catalog browses with it and refuses when it
+/// is absent; every other catalog ignores it. A missing or invalid session
+/// yields `None` here — the protected catalog then refuses rather than falling
+/// back to a server credential.
+pub(crate) async fn session_provider_token(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Option<String> {
+    principal_with_session(state, headers)
+        .await
+        .ok()
+        .and_then(|(_, _, token)| token)
+        .map(|token| token.value)
+}
+
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1726,7 +1742,12 @@ async fn list_tables(
             .catalogs
             .get(&CatalogId::new(id))
             .ok_or_else(|| CoreError::NotFound("unknown catalog".into()))?;
-        return Ok(Json(catalog.list_table_descriptors(&namespace).await?));
+        let token = session_provider_token(&state, &headers).await;
+        return Ok(Json(
+            catalog
+                .list_table_descriptors_as(&namespace, token.as_deref())
+                .await?,
+        ));
     }
     let segments = aster_core::catalog::namespace_segments(&namespace, &[])?;
     Ok(Json(
@@ -1997,7 +2018,10 @@ async fn catalog_detail(
             details["baseLocation"] = serde_json::json!(descriptor.base_location);
             details["schemaAvailable"] = serde_json::json!(descriptor.schema_available);
             if descriptor.schema_available {
-                let schema = catalog.table_schema(&descriptor.table).await?;
+                let token = session_provider_token(&state, &headers).await;
+                let schema = catalog
+                    .table_schema_as(&descriptor.table, token.as_deref())
+                    .await?;
                 details["columns"] = serde_json::json!(schema.columns);
             }
         }

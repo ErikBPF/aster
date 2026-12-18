@@ -67,15 +67,21 @@ pub(crate) async fn visible(state: &AppState, headers: &HeaderMap, id: &str) -> 
 
 pub(crate) async fn all(state: &AppState, headers: &HeaderMap) -> Result<Vec<Value>> {
     let principal = current_principal(state, headers).await?;
+    let token = crate::session_provider_token(state, headers).await;
     let owners = owners(state).await?;
     if owners.schemas.len() > 128 {
         return Err(denied());
     }
     let mut inventories = Vec::new();
     for owner in owners.schemas {
-        let mut inventory =
-            read_for_principal(state, &principal, &owner.catalog, &owner.namespace_segments)
-                .await?;
+        let mut inventory = read_for_principal(
+            state,
+            &principal,
+            &owner.catalog,
+            &owner.namespace_segments,
+            token.as_deref(),
+        )
+        .await?;
         if inventory["physical"]["status"] != "denied" {
             inventory["catalog"] = json!(owner.catalog);
             inventory["namespaceSegments"] = json!(owner.namespace_segments);
@@ -103,21 +109,24 @@ pub(crate) async fn namespaces(
 ) -> Result<Vec<aster_core::Namespace>> {
     crate::require_catalog_metadata(state, id)?;
     if state.compiled_contracts.is_none() {
+        let token = crate::session_provider_token(state, headers).await;
         return state
             .catalogs
             .get(&CatalogId::new(id))
             .ok_or_else(denied)?
-            .list_namespaces()
+            .list_namespaces_as(token.as_deref())
             .await;
     }
     let principal = current_principal(state, headers).await?;
+    let token = crate::session_provider_token(state, headers).await;
     let mut result = Vec::new();
     for owner in owners(state).await?.schemas {
         if owner.catalog != id {
             continue;
         }
         let inventory =
-            read_for_principal(state, &principal, id, &owner.namespace_segments).await?;
+            read_for_principal(state, &principal, id, &owner.namespace_segments, token.as_deref())
+                .await?;
         if inventory["physical"]["status"] == "unknown" {
             return Err(CoreError::Catalog("physical inventory unavailable".into()));
         }
@@ -142,11 +151,12 @@ pub(crate) async fn tables(
 ) -> Result<Vec<aster_core::TableDescriptor>> {
     crate::require_catalog_metadata(state, id)?;
     if state.compiled_contracts.is_none() {
+        let token = crate::session_provider_token(state, headers).await;
         return state
             .catalogs
             .get(&CatalogId::new(id))
             .ok_or_else(denied)?
-            .list_descriptors_qualified(segments)
+            .list_descriptors_qualified_as(segments, token.as_deref())
             .await;
     }
     let inventory = read(state, headers, id, segments).await?;
@@ -168,7 +178,8 @@ pub(crate) async fn read(
     segments: &[String],
 ) -> Result<Value> {
     let principal = current_principal(state, headers).await?;
-    read_for_principal(state, &principal, catalog_id, segments).await
+    let token = crate::session_provider_token(state, headers).await;
+    read_for_principal(state, &principal, catalog_id, segments, token.as_deref()).await
 }
 
 async fn read_for_principal(
@@ -176,6 +187,7 @@ async fn read_for_principal(
     principal: &Principal,
     catalog_id: &str,
     segments: &[String],
+    token: Option<&str>,
 ) -> Result<Value> {
     let segments = aster_core::catalog::namespace_segments("", segments)?;
     let bundle = state.compiled_contracts.as_ref().ok_or_else(denied)?;
@@ -253,7 +265,7 @@ async fn read_for_principal(
     // Fresh complete listing for this request only; never cache positive existence.
     let descriptors = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        catalog.list_descriptors_qualified(&segments),
+        catalog.list_descriptors_qualified_as(&segments, token),
     )
     .await
     {
