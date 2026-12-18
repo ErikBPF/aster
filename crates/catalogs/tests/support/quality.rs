@@ -661,6 +661,7 @@ pub async fn openmetadata_pages_and_registered_auth() {
             catalog: None,
             token: Some(format!("fixture-{kind}")),
             credential: None,
+            protected: false,
         };
         catalog_from_config(&config)
             .unwrap()

@@ -68,6 +68,7 @@ pub async fn namespace_checks(mode: &str) {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: vec![CatalogBindingConfig {
                 catalog: "fixture".into(),

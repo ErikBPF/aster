@@ -71,6 +71,7 @@ impl Fixture {
             catalog: Some(alias.into()),
             token: Some("fixture-token".into()),
             credential: None,
+            protected: false,
         });
         assert!(
             result.is_ok(),
@@ -295,6 +296,7 @@ fn registry_requires_explicit_alias_and_valid_endpoint_and_auth() {
         catalog: Some("tpch".into()),
         token: None,
         credential: None,
+        protected: false,
     };
     assert!(catalog_from_config(&config).is_ok());
     for alias in [None, Some("".into()), Some("bad\nname".into())] {

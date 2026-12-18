@@ -1335,6 +1335,7 @@ mod tests {
             catalog: None,
             token: None,
             credential: None,
+            protected: false,
         }
     }
 

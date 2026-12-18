@@ -77,6 +77,12 @@ pub struct CatalogConfig {
     /// token on demand, or `secret://KEY`. Polaris only; a ready token takes precedence.
     #[serde(default)]
     pub credential: Option<String>,
+    /// Browse with the signed-in user's provider token instead of a server
+    /// credential, so the catalog enforces per-user authorization. A protected
+    /// catalog must not carry `token` or `credential`, and a browse with no
+    /// unexpired session token is refused rather than falling back.
+    #[serde(default)]
+    pub protected: bool,
 }
 
 impl std::fmt::Debug for CatalogConfig {
@@ -90,6 +96,7 @@ impl std::fmt::Debug for CatalogConfig {
                 "credential",
                 &self.credential.as_ref().map(|_| "<redacted>"),
             )
+            .field("protected", &self.protected)
             .finish()
     }
 }
@@ -150,9 +157,10 @@ impl AppConfig {
     /// entry per instance, fields separated by `;`:
     /// `id;kind;endpoint[;routing_group[;token_file;ca_file[;service|passthrough]]]`
     /// for Trino, `id;kind;endpoint[;routing_group[;user:password]]` for
-    /// StarRocks, and `id;kind;endpoint[;catalog[;token[;credential]]]` for
-    /// catalogs, where `credential` is the OAuth2 `client_id:client_secret` pair
-    /// used to mint a token. `ASTER_CATALOG_BINDINGS` uses
+    /// StarRocks, and `id;kind;endpoint[;catalog[;token[;credential[;protected|unprotected]]]]`
+    /// for catalogs, where `credential` is the OAuth2 `client_id:client_secret` pair
+    /// used to mint a token and `protected` browses with the caller's token and no
+    /// server credential. `ASTER_CATALOG_BINDINGS` uses
     /// `catalog_id;engine_id;native_sql_catalog;unprotected|protected`.
     pub fn from_env() -> Result<Self> {
         let engines = match std::env::var("ASTER_ENGINES") {
@@ -188,6 +196,7 @@ impl AppConfig {
                     ),
                     token: std::env::var("POLARIS_TOKEN").ok(),
                     credential: polaris_credential_from_env()?,
+                    protected: false,
                 }]
             }
         };
@@ -484,6 +493,11 @@ fn parse_catalogs(spec: &str) -> Vec<CatalogConfig> {
             if id.is_empty() || kind.is_empty() || endpoint.is_empty() {
                 return None;
             }
+            let protected = match fields.get(6).copied() {
+                None | Some("unprotected") => false,
+                Some("protected") => true,
+                Some(_) => return None,
+            };
             Some(CatalogConfig {
                 id: (*id).to_string(),
                 kind: (*kind).to_string(),
@@ -491,6 +505,7 @@ fn parse_catalogs(spec: &str) -> Vec<CatalogConfig> {
                 catalog: field(fields.get(3)),
                 token: field(fields.get(4)),
                 credential: field(fields.get(5)),
+                protected,
             })
         })
         .collect()
@@ -572,6 +587,7 @@ mod tests {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: vec![],
             default_engine: None,
@@ -688,6 +704,7 @@ mod tests {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: parse_catalog_bindings("lake-a;trino-a;iceberg;unprotected").unwrap(),
             default_engine: None,
@@ -732,6 +749,7 @@ mod tests {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: parse_catalog_bindings(
                 "lake;engine-a;lake_sql;protected,lake;engine-b;lake_sql;unprotected",
@@ -748,6 +766,7 @@ mod tests {
             catalog: None,
             token: None,
             credential: None,
+            protected: false,
         });
         config.catalog_bindings[1].catalog = "other".into();
         config.engines[1].endpoint = "different".into();
@@ -765,6 +784,7 @@ mod tests {
             catalog: None,
             token: Some("token-secret".into()),
             credential: Some("credential-secret".into()),
+            protected: false,
         };
         let config = AppConfig {
             bind: String::new(),
@@ -782,6 +802,22 @@ mod tests {
                 "credential leaked in Debug"
             );
         }
+    }
+
+    #[test]
+    fn parses_the_protected_catalog_flag_and_ignores_an_unknown_one() {
+        let catalogs = parse_catalogs(
+            "lake;polaris;http://polaris:8181;catalog;tok;id:secret;unprotected,\
+             secure;polaris;https://polaris:8181;catalog;;;protected",
+        );
+        assert_eq!(catalogs.len(), 2);
+        assert!(!catalogs[0].protected);
+        assert!(catalogs[1].protected);
+        assert_eq!(catalogs[1].catalog.as_deref(), Some("catalog"));
+        assert_eq!(catalogs[1].token, None);
+        assert_eq!(catalogs[1].credential, None);
+        // An unrecognized flag drops the whole entry rather than guessing.
+        assert!(parse_catalogs("lake;polaris;http://polaris:8181;catalog;;;sudo").is_empty());
     }
 
     #[test]
