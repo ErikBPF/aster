@@ -109,7 +109,10 @@ async fn the_registered_protected_instance_refuses_without_a_session() {
         .list_namespaces_as(None)
         .await
         .expect_err("a protected catalog must refuse without a token");
-    assert!(matches!(error, aster_core::CoreError::Unauthorized(_)), "{error}");
+    assert!(
+        matches!(error, aster_core::CoreError::Unauthorized(_)),
+        "{error}"
+    );
     assert!(
         fixture.requests.lock().expect("requests").is_empty(),
         "a refused protected browse must not reach the backend"
@@ -119,8 +122,8 @@ async fn the_registered_protected_instance_refuses_without_a_session() {
 #[tokio::test]
 async fn an_unprotected_catalog_keeps_its_configured_credential() {
     let fixture = Fixture::start().await;
-    let catalog =
-        catalog_from_config(&config(&fixture.endpoint, Some("fixture-token"), false)).expect("register");
+    let catalog = catalog_from_config(&config(&fixture.endpoint, Some("fixture-token"), false))
+        .expect("register");
     catalog
         .list_namespaces_as(Some("caller-jwt"))
         .await
@@ -138,7 +141,12 @@ fn a_protected_catalog_rejects_a_server_credential() {
     let Err(error) = catalog_from_config(&with_token) else {
         panic!("a protected catalog must refuse a server credential");
     };
-    assert!(error.to_string().contains("must not carry a server credential"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("must not carry a server credential"),
+        "{error}"
+    );
 
     let mut with_credential = config("http://catalog.invalid:8181", None, true);
     with_credential.credential = Some("client:secret".into());

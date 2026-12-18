@@ -621,11 +621,7 @@ impl Catalog for PolarisCatalog {
         self.schema_with(table, &mut Budget::default()).await
     }
 
-    async fn table_schema_as(
-        &self,
-        table: &TableRef,
-        token: Option<&str>,
-    ) -> Result<TableSchema> {
+    async fn table_schema_as(&self, table: &TableRef, token: Option<&str>) -> Result<TableSchema> {
         self.schema_with(table, &mut Budget::for_caller(token))
             .await
     }

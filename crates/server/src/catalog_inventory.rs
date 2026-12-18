@@ -124,9 +124,14 @@ pub(crate) async fn namespaces(
         if owner.catalog != id {
             continue;
         }
-        let inventory =
-            read_for_principal(state, &principal, id, &owner.namespace_segments, token.as_deref())
-                .await?;
+        let inventory = read_for_principal(
+            state,
+            &principal,
+            id,
+            &owner.namespace_segments,
+            token.as_deref(),
+        )
+        .await?;
         if inventory["physical"]["status"] == "unknown" {
             return Err(CoreError::Catalog("physical inventory unavailable".into()));
         }

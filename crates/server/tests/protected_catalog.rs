@@ -82,8 +82,12 @@ impl NotebookStore for NoNotebooks {
     }
 }
 
-fn fixture() -> (Router, Arc<Mutex<Vec<Option<String>>>>, Arc<AtomicUsize>, Arc<InMemorySessions>)
-{
+fn fixture() -> (
+    Router,
+    Arc<Mutex<Vec<Option<String>>>>,
+    Arc<AtomicUsize>,
+    Arc<InMemorySessions>,
+) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(AtomicUsize::new(0));
     let mut catalogs = CatalogRegistry::new();
@@ -229,8 +233,7 @@ async fn a_protected_catalog_uses_the_session_token() {
         )
         .await
         .unwrap();
-    let (status, namespaces) =
-        browse(&app, Some(&format!("aster_session={}", record.sid))).await;
+    let (status, namespaces) = browse(&app, Some(&format!("aster_session={}", record.sid))).await;
     assert_eq!(status, StatusCode::OK, "{namespaces}");
     assert_eq!(namespaces[0]["name"], "sales");
     assert_eq!(calls.load(Ordering::SeqCst), 1);

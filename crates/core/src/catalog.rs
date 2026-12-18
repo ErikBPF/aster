@@ -129,11 +129,7 @@ pub trait Catalog: Send + Sync {
     ) -> Result<Vec<TableDescriptor>> {
         self.list_table_descriptors(namespace).await
     }
-    async fn table_schema_as(
-        &self,
-        table: &TableRef,
-        _token: Option<&str>,
-    ) -> Result<TableSchema> {
+    async fn table_schema_as(&self, table: &TableRef, _token: Option<&str>) -> Result<TableSchema> {
         self.table_schema(table).await
     }
     /// Opt-in bounded observation. Implementations must cap ALL source response
