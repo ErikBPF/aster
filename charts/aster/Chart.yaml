@@ -4,8 +4,8 @@ description: |
   Git-backed SQL notebooks: API server, browser UI, terminal client and the
   metadata reconcile controller.
 type: application
-version: 0.1.4
-appVersion: "0.1.4"
+version: 0.1.5
+appVersion: "0.1.5"
 home: https://github.com/ErikBPF/aster
 sources:
   - https://github.com/ErikBPF/aster
@@ -29,8 +29,8 @@ annotations:
     - name: documentation
       url: https://github.com/ErikBPF/aster/tree/main/docs
   artifacthub.io/changes: |
-    - kind: added
-      description: Expose the simulation switches a plain-HTTP query engine needs
+    - kind: fixed
+      description: Resolve the metadata migrations through the search path, not public
 kubeVersion: ">=1.27.0-0"
 dependencies:
   # A dedicated instance per decision D18: session state is not shared with
