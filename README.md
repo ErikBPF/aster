@@ -9,13 +9,13 @@ Aster is a Git-backed SQL notebook with a web editor and terminal client.
 It browses catalogs, runs queries through configured engines, records an audit
 trail, and offers personal AI helpers with private notebook chat.
 
-**Release:** [0.1.3](docs/releases/v0.1.3.md) publishes the Docker Hub image for
-`linux/amd64` and `linux/arm64` from native GitHub runners and ships the Helm
-chart with PostgreSQL, Valkey, notebook and catalog-asset persistence,
-Prometheus metrics and an opt-in ServiceMonitor. The chart defaults to the
-Docker Hub image `docker.io/erikbogado/aster:v0.1.3` and is published as an OCI
-chart for Artifact Hub at `oci://ghcr.io/erikbpf/charts/aster`. Read the release
-notes and known limitations before installing; the
+**Release:** [0.1.4](docs/releases/v0.1.4.md) exposes the simulation switches a
+plain-HTTP query engine needs, and keeps the multi-platform `linux/amd64` and
+`linux/arm64` Docker Hub image from 0.1.3. The chart ships PostgreSQL, Valkey,
+notebook and catalog-asset persistence, Prometheus metrics and an opt-in
+ServiceMonitor, defaults to `docker.io/erikbogado/aster:v0.1.4`, and is published
+as an OCI chart for Artifact Hub at `oci://ghcr.io/erikbpf/charts/aster`. Read
+the release notes and known limitations before installing; the
 [chart README](charts/aster/README.md) owns the deployment contract and
 [operations](docs/operations.md) owns monitoring and backup.
 
