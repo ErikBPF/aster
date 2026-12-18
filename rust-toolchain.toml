@@ -1,4 +1,7 @@
 [toolchain]
-channel = "1.89.0"
+# The channel the gate runs. devenv.nix provides pkgs.cargo/rustc/clippy
+# (rustc 1.98.1, clippy 0.1.98), so the workflow must not enforce a clippy the
+# local gate does not use.
+channel = "1.98.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

@@ -67,7 +67,8 @@ jobs:
 
       # `rust-toolchain.toml` pins the channel and its components, so rustup
       # installs the right toolchain on the first cargo call and the job needs no
-      # toolchain step of its own.
+      # toolchain step of its own. The channel (1.98.1) is the one the devenv
+      # gate carries, so this job lints with the same clippy as `just ci`.
       - name: Format
         run: cargo fmt --all -- --check
 
