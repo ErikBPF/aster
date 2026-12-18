@@ -8,11 +8,52 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+
+# Dependency layer, keyed on the manifests alone. A stub target for every
+# workspace member is enough for cargo to resolve the workspace and compile the
+# whole dependency graph, so a source-only change reuses this layer instead of
+# recompiling every crate. Each stub path exists in the real tree, so the source
+# layer below overwrites it.
+#
+# Deliberately NO `--mount=type=cache`: a buildkit cache mount is builder-local
+# and never part of a layer, so it is empty on every fresh builder and it costs
+# the registry layer cache for any Dockerfile that uses one. The layer below is
+# the cache.
 COPY Cargo.toml Cargo.lock ./
 COPY proto ./proto
+COPY crates/core/Cargo.toml ./crates/core/
+COPY crates/engines/Cargo.toml ./crates/engines/
+COPY crates/catalogs/Cargo.toml ./crates/catalogs/
+COPY crates/server/Cargo.toml ./crates/server/
+COPY crates/controller/Cargo.toml ./crates/controller/
+COPY crates/tui/Cargo.toml ./crates/tui/
+RUN set -eux; \
+    mkdir -p crates/core/src crates/core/tests \
+             crates/engines/src \
+             crates/catalogs/src \
+             crates/server/src crates/server/tests \
+             crates/controller/src \
+             crates/tui/src; \
+    for crate in core engines catalogs server; do \
+        echo 'pub fn stub() {}' > "crates/${crate}/src/lib.rs"; \
+    done; \
+    for crate in server controller tui; do \
+        echo 'fn main() {}' > "crates/${crate}/src/main.rs"; \
+    done; \
+    echo 'fn main() {}' > crates/core/tests/features.rs; \
+    echo 'fn main() {}' > crates/server/tests/contracts.rs; \
+    cargo build --jobs 2 --release --locked -p aster-server -p aster-controller
+
+# Source layer: only the workspace crates recompile. The dependency layer above
+# compiled the stubs at image-build time, so cargo's fingerprints carry a
+# build-time mtime; `COPY` brings the checkout's older mtimes in, and cargo would
+# then skip the recompile and ship a stub binary that exits 0 and prints nothing.
+# Touch the sources so the real ones are unambiguously newer; the dependency
+# layer is still reused.
 COPY crates ./crates
 COPY migrations ./migrations
-RUN cargo build --jobs 2 --release --locked -p aster-server -p aster-controller
+RUN find crates migrations -type f -exec touch {} + \
+    && cargo build --jobs 2 --release --locked -p aster-server -p aster-controller
 
 FROM docker.io/library/debian:bookworm-slim AS runtime
 RUN apt-get update \
