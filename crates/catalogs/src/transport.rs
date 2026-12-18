@@ -10,6 +10,9 @@ pub(crate) struct Budget {
     bytes: usize,
     reads: usize,
     deadline: Instant,
+    /// The caller's provider token for this operation. A protected catalog
+    /// sends it and refuses when it is absent; every other catalog ignores it.
+    pub(crate) provider_token: Option<String>,
 }
 impl Default for Budget {
     fn default() -> Self {
@@ -17,10 +20,19 @@ impl Default for Budget {
             bytes: 4 * 1024 * 1024,
             reads: 64,
             deadline: Instant::now() + Duration::from_secs(10),
+            provider_token: None,
         }
     }
 }
 impl Budget {
+    /// A budget bound to one caller's provider token, for a protected catalog.
+    pub(crate) fn for_caller(token: Option<&str>) -> Self {
+        Self {
+            provider_token: token.map(str::to_string),
+            ..Self::default()
+        }
+    }
+
     async fn response(
         &mut self,
         request: reqwest::RequestBuilder,

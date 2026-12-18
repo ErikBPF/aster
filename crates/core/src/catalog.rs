@@ -107,6 +107,35 @@ pub trait Catalog: Send + Sync {
             .collect())
     }
     async fn table_schema(&self, table: &TableRef) -> Result<TableSchema>;
+    /// Browse as the caller. A protected catalog sends this provider token to
+    /// the backend and refuses when it is absent or empty, so it never falls
+    /// back to a server credential. An unprotected catalog ignores the token
+    /// and uses its own configured credential. The default preserves today's
+    /// behavior for catalogs that carry no server credential concept.
+    async fn list_namespaces_as(&self, _token: Option<&str>) -> Result<Vec<Namespace>> {
+        self.list_namespaces().await
+    }
+    async fn list_descriptors_qualified_as(
+        &self,
+        segments: &[String],
+        _token: Option<&str>,
+    ) -> Result<Vec<TableDescriptor>> {
+        self.list_descriptors_qualified(segments).await
+    }
+    async fn list_table_descriptors_as(
+        &self,
+        namespace: &str,
+        _token: Option<&str>,
+    ) -> Result<Vec<TableDescriptor>> {
+        self.list_table_descriptors(namespace).await
+    }
+    async fn table_schema_as(
+        &self,
+        table: &TableRef,
+        _token: Option<&str>,
+    ) -> Result<TableSchema> {
+        self.table_schema(table).await
+    }
     /// Opt-in bounded observation. Implementations must cap ALL source response
     /// bytes and reads before buffering, including authentication and pagination.
     /// The default performs zero IO; an unbounded adapter is optional unavailable

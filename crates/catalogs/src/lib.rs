@@ -27,6 +27,9 @@ pub struct PolarisCatalog {
     token: Option<String>,
     credential: Option<String>,
     generic_tables_enabled: bool,
+    /// A protected catalog holds no server credential: every browse uses the
+    /// caller's provider token and refuses when it is absent.
+    protected: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,12 +78,20 @@ impl PolarisCatalog {
             token: None,
             credential: None,
             generic_tables_enabled: false,
+            protected: false,
         }
     }
 
     /// A ready bearer token, sent as-is.
     pub fn with_token(mut self, token: Option<String>) -> Self {
         self.token = token;
+        self
+    }
+
+    /// Browse with the caller's provider token and no server credential. The
+    /// registry refuses a protected catalog that also carries a credential.
+    pub fn with_protected(mut self, protected: bool) -> Self {
+        self.protected = protected;
         self
     }
 
@@ -98,9 +109,21 @@ impl PolarisCatalog {
         self
     }
 
-    /// The bearer token to attach: the configured one, or a fresh token from the
-    /// OAuth2 client-credentials grant.
+    /// The bearer token to attach: the caller's provider token for a protected
+    /// catalog, else the configured one, or a fresh token from the OAuth2
+    /// client-credentials grant.
     async fn bearer(&self, budget: &mut Budget) -> Result<Option<String>> {
+        if self.protected {
+            // Fail closed: a protected catalog has no server credential, so an
+            // absent or empty caller token is refused here rather than sent
+            // anonymously or swapped for a server credential.
+            return match budget.provider_token.as_deref() {
+                Some(token) if !token.trim().is_empty() => Ok(Some(token.to_string())),
+                _ => Err(CoreError::Unauthorized(
+                    "protected catalog requires a session token".into(),
+                )),
+            };
+        }
         if let Some(token) = &self.token {
             return Ok(Some(token.clone()));
         }
@@ -276,8 +299,11 @@ impl PolarisCatalog {
         }
     }
 
-    async fn descriptors(&self, namespace: &str) -> Result<Vec<TableDescriptor>> {
-        let budget = &mut Budget::default();
+    async fn descriptors(
+        &self,
+        namespace: &str,
+        budget: &mut Budget,
+    ) -> Result<Vec<TableDescriptor>> {
         let iceberg = self.list_iceberg_tables(namespace, budget).await?;
         let mut names: HashSet<_> = iceberg.iter().map(|table| table.name.clone()).collect();
         let mut descriptors: Vec<_> = iceberg
@@ -350,36 +376,11 @@ impl PolarisCatalog {
             schema_available: false,
         })
     }
-}
 
-#[async_trait]
-impl Catalog for PolarisCatalog {
-    fn authoritative_inventory(&self) -> bool {
-        true
-    }
-    fn id(&self) -> &CatalogId {
-        &self.id
-    }
-
-    fn kind(&self) -> &str {
-        "polaris"
-    }
-
-    async fn health(&self) -> Health {
-        let budget = &mut Budget::default();
-        let Ok(request) = self.request("namespaces", budget).await else {
-            return Health::Unavailable;
-        };
-        match budget.status(request, "Polaris health").await {
-            Ok(status) if status.is_success() => Health::Healthy,
-            Ok(_) => Health::Degraded,
-            Err(_) => Health::Unavailable,
-        }
-    }
-
-    async fn list_namespaces(&self) -> Result<Vec<Namespace>> {
+    /// Namespaces, reading through the supplied operation budget.
+    async fn namespaces_with(&self, budget: &mut Budget) -> Result<Vec<Namespace>> {
         let mut seen = HashSet::new();
-        self.pages("namespaces", "namespaces", &mut Budget::default())
+        self.pages("namespaces", "namespaces", budget)
             .await?
             .into_iter()
             .map(|item| {
@@ -397,51 +398,28 @@ impl Catalog for PolarisCatalog {
             .collect()
     }
 
-    async fn list_tables_qualified(&self, segments: &[String]) -> Result<Vec<TableRef>> {
-        let segments = aster_core::catalog::namespace_segments("", segments)?;
-        if self.generic_tables_enabled {
-            Ok(self
-                .list_descriptors_qualified(&segments)
-                .await?
-                .into_iter()
-                .map(|d| d.table)
-                .collect())
-        } else {
-            self.list_iceberg_tables(&segments.join("\u{1f}"), &mut Budget::default())
-                .await
-        }
-    }
-
-    async fn list_descriptors_qualified(
+    /// One namespace's descriptors qualified by its structured segments.
+    async fn descriptors_qualified_with(
         &self,
         segments: &[String],
+        budget: &mut Budget,
     ) -> Result<Vec<TableDescriptor>> {
         let segments = aster_core::catalog::namespace_segments("", segments)?;
-        self.descriptors(&segments.join("\u{1f}")).await
+        self.descriptors(&segments.join("\u{1f}"), budget).await
     }
 
-    async fn list_tables(&self, namespace: &str) -> Result<Vec<TableRef>> {
-        aster_core::catalog::namespace_segments(namespace, &[])?;
-        if self.generic_tables_enabled {
-            Ok(self
-                .list_table_descriptors(namespace)
-                .await?
-                .into_iter()
-                .map(|descriptor| descriptor.table)
-                .collect())
-        } else {
-            self.list_iceberg_tables(namespace, &mut Budget::default())
-                .await
-        }
-    }
-
-    async fn list_table_descriptors(&self, namespace: &str) -> Result<Vec<TableDescriptor>> {
+    /// One namespace string's descriptors.
+    async fn table_descriptors_with(
+        &self,
+        namespace: &str,
+        budget: &mut Budget,
+    ) -> Result<Vec<TableDescriptor>> {
         let segments = aster_core::catalog::namespace_segments(namespace, &[])?;
-        self.list_descriptors_qualified(&segments).await
+        self.descriptors_qualified_with(&segments, budget).await
     }
 
-    async fn table_schema(&self, table: &TableRef) -> Result<TableSchema> {
-        let budget = &mut Budget::default();
+    /// One table's Iceberg schema, reading through the supplied operation budget.
+    async fn schema_with(&self, table: &TableRef, budget: &mut Budget) -> Result<TableSchema> {
         if self.generic_tables_enabled
             && self
                 .list_generic_refs(
@@ -542,6 +520,114 @@ impl Catalog for PolarisCatalog {
             },
             columns,
         })
+    }
+}
+
+#[async_trait]
+impl Catalog for PolarisCatalog {
+    fn authoritative_inventory(&self) -> bool {
+        true
+    }
+    fn id(&self) -> &CatalogId {
+        &self.id
+    }
+
+    fn kind(&self) -> &str {
+        "polaris"
+    }
+
+    async fn health(&self) -> Health {
+        let budget = &mut Budget::default();
+        let Ok(request) = self.request("namespaces", budget).await else {
+            return Health::Unavailable;
+        };
+        match budget.status(request, "Polaris health").await {
+            Ok(status) if status.is_success() => Health::Healthy,
+            Ok(_) => Health::Degraded,
+            Err(_) => Health::Unavailable,
+        }
+    }
+
+    async fn list_namespaces(&self) -> Result<Vec<Namespace>> {
+        self.namespaces_with(&mut Budget::default()).await
+    }
+
+    async fn list_namespaces_as(&self, token: Option<&str>) -> Result<Vec<Namespace>> {
+        self.namespaces_with(&mut Budget::for_caller(token)).await
+    }
+
+    async fn list_tables_qualified(&self, segments: &[String]) -> Result<Vec<TableRef>> {
+        let segments = aster_core::catalog::namespace_segments("", segments)?;
+        if self.generic_tables_enabled {
+            Ok(self
+                .list_descriptors_qualified(&segments)
+                .await?
+                .into_iter()
+                .map(|d| d.table)
+                .collect())
+        } else {
+            self.list_iceberg_tables(&segments.join("\u{1f}"), &mut Budget::default())
+                .await
+        }
+    }
+
+    async fn list_descriptors_qualified(
+        &self,
+        segments: &[String],
+    ) -> Result<Vec<TableDescriptor>> {
+        self.descriptors_qualified_with(segments, &mut Budget::default())
+            .await
+    }
+
+    async fn list_descriptors_qualified_as(
+        &self,
+        segments: &[String],
+        token: Option<&str>,
+    ) -> Result<Vec<TableDescriptor>> {
+        self.descriptors_qualified_with(segments, &mut Budget::for_caller(token))
+            .await
+    }
+
+    async fn list_tables(&self, namespace: &str) -> Result<Vec<TableRef>> {
+        aster_core::catalog::namespace_segments(namespace, &[])?;
+        if self.generic_tables_enabled {
+            Ok(self
+                .list_table_descriptors(namespace)
+                .await?
+                .into_iter()
+                .map(|descriptor| descriptor.table)
+                .collect())
+        } else {
+            self.list_iceberg_tables(namespace, &mut Budget::default())
+                .await
+        }
+    }
+
+    async fn list_table_descriptors(&self, namespace: &str) -> Result<Vec<TableDescriptor>> {
+        self.table_descriptors_with(namespace, &mut Budget::default())
+            .await
+    }
+
+    async fn list_table_descriptors_as(
+        &self,
+        namespace: &str,
+        token: Option<&str>,
+    ) -> Result<Vec<TableDescriptor>> {
+        self.table_descriptors_with(namespace, &mut Budget::for_caller(token))
+            .await
+    }
+
+    async fn table_schema(&self, table: &TableRef) -> Result<TableSchema> {
+        self.schema_with(table, &mut Budget::default()).await
+    }
+
+    async fn table_schema_as(
+        &self,
+        table: &TableRef,
+        token: Option<&str>,
+    ) -> Result<TableSchema> {
+        self.schema_with(table, &mut Budget::for_caller(token))
+            .await
     }
 }
 
@@ -1228,6 +1314,11 @@ pub async fn catalog_from_config_with_secrets(
 }
 
 pub fn catalog_from_config(config: &CatalogConfig) -> Result<Arc<dyn Catalog>> {
+    if config.protected && (config.token.is_some() || config.credential.is_some()) {
+        return Err(CoreError::Invalid(
+            "protected catalog must not carry a server credential".into(),
+        ));
+    }
     if [&config.token, &config.credential]
         .into_iter()
         .flatten()
@@ -1276,7 +1367,8 @@ pub fn catalog_from_config(config: &CatalogConfig) -> Result<Arc<dyn Catalog>> {
                 config.catalog.clone().unwrap_or_else(|| "default".into()),
             )
             .with_token(config.token.clone())
-            .with_credential(config.credential.clone()),
+            .with_credential(config.credential.clone())
+            .with_protected(config.protected),
         ),
         "nessie" => Arc::new(NessieCatalog::new(&config.id, &config.endpoint)),
         "unity" => Arc::new(UnityCatalog::new(&config.id, &config.endpoint)),
