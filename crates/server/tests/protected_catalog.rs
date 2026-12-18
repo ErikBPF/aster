@@ -82,6 +82,7 @@ impl NotebookStore for NoNotebooks {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn fixture() -> (
     Router,
     Arc<Mutex<Vec<Option<String>>>>,
