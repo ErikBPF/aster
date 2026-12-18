@@ -4,6 +4,32 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [0.1.5] - 2026-12-18
+
+Patch release fixing startup on a database whose schema is not `public`.
+
+### Fixed
+
+- The metadata migration that retires `llm_configs` resolved the table through an
+  explicit `public` qualifier, so a deployment whose role keeps its tables in a
+  schema of its own — and holds no right to `public`, which is how the platform's
+  PostgreSQL module creates it — failed at startup with
+  `permission denied for schema public`. The name resolves through the role's
+  search path now, which works under either layout.
+- `features/db-schema-search-path.feature` with
+  `tests/db-schema-search-path-postgres.sh` reproduces the deployment shape (its
+  own schema, `search_path` set to it, no right to `public`), seeds a
+  registration, runs the migration and requires the registration to become the
+  default helper. `just db-search-path-check` runs it.
+
+### Changed
+
+- Helm chart version `0.1.5` defaults to the `v0.1.5` image.
+
+### Known limitations
+
+See [the 0.1.5 release notes](docs/releases/v0.1.5.md#known-limitations).
+
 ## [0.1.4] - 2026-12-18
 
 Feature release exposing the simulation switches a plain-HTTP query engine needs.
