@@ -19,9 +19,9 @@ concurrency:
 jobs:
   checks:
     name: fmt + clippy + test
-    # A native GitHub-hosted runner: the workspace is plain Rust plus protoc,
-    # which the runner image installs nothing for, so the job needs no scale set
-    # and no privileged image.
+    # A native GitHub-hosted runner: the workspace is plain Rust plus protoc and
+    # a Playwright Chromium for the S7 browser contract, so the job needs no
+    # scale set and no privileged image.
     runs-on: ubuntu-latest
     steps:
       # Pinned to a commit SHA: a moving tag would let the gate change under us.
@@ -35,6 +35,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+
+      # `cargo test --workspace` includes the S7 contract, which drives a real
+      # browser through `tests/odcs-catalog-browser.py`: it imports Playwright and
+      # launches the Chromium named by ASTER_BROWSER_EXECUTABLE. devenv.nix
+      # provides both, the runner image ships neither, so the browser step panics
+      # and the whole Test leg fails without them.
+      - name: Install browser test dependencies
+        run: |
+          python3 -m pip install --user --break-system-packages playwright
+          python3 -m playwright install --with-deps chromium
 
       # The downloaded crate sources, not the compiled tree. A clean debug build
       # of this workspace is about 23 GB and a repository has 10 GB of cache in

@@ -66,6 +66,8 @@ check "the test workflow cancels an in-flight run of the same ref" \
   contains .github/workflows/test.yml 'cancel-in-progress: true'
 check "the test workflow installs the protoc the build scripts need" \
   contains .github/workflows/test.yml 'protobuf-compiler'
+check "the test workflow installs the browser the S7 contract drives" \
+  contains .github/workflows/test.yml 'playwright install'
 check "every workflow action is pinned to a full commit SHA" \
   bash -c '
     set -euo pipefail
