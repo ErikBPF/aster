@@ -869,14 +869,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(count, 0);
-        let present: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('public.llm_helpers')::text")
-                .fetch_one(&main)
-                .await
-                .unwrap();
+        let present: Option<String> = sqlx::query_scalar("SELECT to_regclass('llm_helpers')::text")
+            .fetch_one(&main)
+            .await
+            .unwrap();
         assert!(present.is_some());
         let unrelated: Option<String> =
-            sqlx::query_scalar("SELECT to_regclass('public.llm_helpers')::text")
+            sqlx::query_scalar("SELECT to_regclass('llm_helpers')::text")
                 .fetch_one(&reopened.pool)
                 .await
                 .unwrap();

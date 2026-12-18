@@ -95,6 +95,12 @@ chart-sim-mode-check:
     set -euo pipefail
     bash tests/chart-sim-mode.sh
 
+# Binding for crates/server/features/db-schema-search-path.feature; disposable Postgres.
+db-search-path-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash tests/db-schema-search-path-postgres.sh
+
 # Binding for docs/provider-matrix.md: every port is classified there and every
 # selection site refuses an unknown provider name.
 providers-check:
