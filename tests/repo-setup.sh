@@ -103,15 +103,17 @@ check "the release workflow publishes image and OCI chart on version tags" \
     grep -Fq "secrets.DOCKERHUB_USERNAME" .github/workflows/release.yml
     grep -Fq "secrets.DOCKERHUB_TOKEN" .github/workflows/release.yml
     grep -Fq "helm push dist/aster-*.tgz oci://ghcr.io/erikbpf/charts" .github/workflows/release.yml
-    awk "/^  chart:/ { chart = 1 } chart && /^    needs: image\$/ { found = 1 } END { exit !found }" .github/workflows/release.yml
+    awk "/^  chart:/ { chart = 1 } chart && /^    needs: merge\$/ { found = 1 } END { exit !found }" .github/workflows/release.yml
     ! grep -Eq "uses:.*@(v|main|master)" .github/workflows/release.yml
   '
-check "the release workflow publishes multi-architecture images" \
+check "the release workflow publishes multi-architecture images on native runners" \
   bash -c '
     set -euo pipefail
-    grep -Fq "uses: docker/setup-qemu-action@" .github/workflows/release.yml
-    grep -Fq "platforms: arm64" .github/workflows/release.yml
-    grep -Fq "platforms: linux/amd64,linux/arm64" .github/workflows/release.yml
+    grep -Fq "runner: ubuntu-latest" .github/workflows/release.yml
+    grep -Fq "runner: ubuntu-24.04-arm" .github/workflows/release.yml
+    grep -Fq "matrix.platform" .github/workflows/release.yml
+    grep -Fq "docker buildx imagetools create" .github/workflows/release.yml
+    ! grep -Fq "setup-qemu-action" .github/workflows/release.yml
   '
 check "the chart carries Artifact Hub metadata" \
   contains charts/aster/Chart.yaml 'artifacthub.io/category: data-processing'

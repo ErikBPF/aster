@@ -4,20 +4,21 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
-## [0.1.2] - 2026-12-17
+## [0.1.3] - 2026-12-17
 
-Patch release publishing multi-architecture images.
+Patch release publishing multi-architecture images from native runners.
 
 ### Changed
 
-- Release workflow builds and publishes `docker.io/erikbogado/aster` for
-  `linux/amd64` and `linux/arm64`; `v0.1.2` and `latest` share the
-  multi-platform image index.
-- Helm chart version `0.1.2` defaults to the `v0.1.2` image.
+- Release workflow builds `linux/amd64` on `ubuntu-latest` and `linux/arm64`
+  on `ubuntu-24.04-arm`, pushes each image by digest, and merges them into one
+  multi-platform index for `docker.io/erikbogado/aster:v0.1.3` and `:latest`
+  without QEMU emulation.
+- Helm chart version `0.1.3` defaults to the `v0.1.3` image.
 
 ### Known limitations
 
-See [the 0.1.2 release notes](docs/releases/v0.1.2.md#known-limitations).
+See [the 0.1.3 release notes](docs/releases/v0.1.3.md#known-limitations).
 
 ## [0.1.1] - 2026-12-17
 

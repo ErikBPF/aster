@@ -4,8 +4,8 @@ description: |
   Git-backed SQL notebooks: API server, browser UI, terminal client and the
   metadata reconcile controller.
 type: application
-version: 0.1.2
-appVersion: "0.1.2"
+version: 0.1.3
+appVersion: "0.1.3"
 home: https://github.com/ErikBPF/aster
 sources:
   - https://github.com/ErikBPF/aster
@@ -30,7 +30,7 @@ annotations:
       url: https://github.com/ErikBPF/aster/tree/main/docs
   artifacthub.io/changes: |
     - kind: changed
-      description: Publish the Docker Hub image for linux/amd64 and linux/arm64
+      description: Publish linux/amd64 and linux/arm64 images from native GitHub runners
 kubeVersion: ">=1.27.0-0"
 dependencies:
   # A dedicated instance per decision D18: session state is not shared with

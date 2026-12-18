@@ -40,7 +40,7 @@ Feature: Repository conventions and starting setup
   Scenario: Published release artifacts declare their defaults
     Then the chart defaults to the Docker Hub image tagged for its version
     And the release workflow publishes that image and the OCI Helm chart on version tags
-    And the release workflow publishes the image for linux/amd64 and linux/arm64
+    And the release workflow publishes the image for linux/amd64 and linux/arm64 on native runners
     And the chart carries Artifact Hub metadata
     And the chart is not marked as an Artifact Hub pre-release
     And the local chart install overrides the image with the side-loaded local tag
