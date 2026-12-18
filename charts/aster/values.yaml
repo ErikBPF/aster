@@ -59,6 +59,11 @@ catalogs:
     kind: polaris
     endpoint: http://polaris:8181
     catalog: quickstart_catalog
+    # Mark a catalog protected to browse it with the signed-in user's token and
+    # no server credential. The server refuses a protected catalog that carries
+    # a token or credential, and refuses a browse with no unexpired session
+    # token. Leave false for a catalog that authenticates with its own credential.
+    protected: false
 
 server:
   # Existing Secret supplies GitHub App, fresh authority and S3 settings/credentials.

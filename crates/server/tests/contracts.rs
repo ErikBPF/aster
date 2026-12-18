@@ -460,6 +460,7 @@ impl Contract {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }]
             .into_iter()
             .chain(self.extra_bound_catalog.iter().map(|extra| CatalogConfig {
@@ -469,6 +470,7 @@ impl Contract {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }))
             .collect(),
             catalog_bindings: (!self.binding_disabled)

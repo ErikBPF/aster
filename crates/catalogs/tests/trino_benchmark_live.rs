@@ -19,6 +19,7 @@ async fn all_native_benchmark_tables_and_columns_match_live_metadata() {
             catalog: Some(name.into()),
             token: None,
             credential: None,
+            protected: false,
         })
         .unwrap();
         let namespace = vec!["tiny".to_owned()];

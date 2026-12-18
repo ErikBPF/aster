@@ -176,6 +176,10 @@
           },
           "catalog": {
             "type": "string"
+          },
+          "protected": {
+            "type": "boolean",
+            "description": "Browse with the signed-in user's token and no server credential. Must not carry a token or credential."
           }
         }
       },

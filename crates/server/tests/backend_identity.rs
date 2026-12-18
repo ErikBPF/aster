@@ -176,6 +176,7 @@ fn fixture_with_sessions(
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: bindings,
             default_engine: Some("shared".into()),

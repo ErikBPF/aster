@@ -121,6 +121,7 @@ fn test_app() -> (Router, Arc<AtomicUsize>) {
                 catalog: None,
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: vec![CatalogBindingConfig {
                 catalog: "polaris".into(),

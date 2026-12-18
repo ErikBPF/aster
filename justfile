@@ -95,6 +95,12 @@ chart-sim-mode-check:
     set -euo pipefail
     bash tests/chart-sim-mode.sh
 
+# Binding for features/protected-catalog-chart.feature; renders the chart only.
+protected-catalog-chart-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash tests/protected-catalog-chart.sh
+
 # Binding for crates/server/features/db-schema-search-path.feature; disposable Postgres.
 db-search-path-check:
     #!/usr/bin/env bash
@@ -108,8 +114,8 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-sim-mode-check chart-lint
-    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + chart)"
+ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-sim-mode-check protected-catalog-chart-check chart-lint
+    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
 release-check: ci chart-package

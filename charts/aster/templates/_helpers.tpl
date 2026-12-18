@@ -13,7 +13,13 @@
 {{- $items := list -}}
 {{- range .Values.catalogs -}}
 {{- $spec := printf "%s;%s;%s" .id .kind .endpoint -}}
+{{- if .protected -}}
+{{/* A protected catalog carries no server credential: leave token and credential
+empty and mark the seventh field, so the server browses with the caller's token. */}}
+{{- $spec = printf "%s;%s;;;protected" $spec (default "" .catalog) -}}
+{{- else -}}
 {{- if .catalog -}}{{- $spec = printf "%s;%s" $spec .catalog -}}{{- end -}}
+{{- end -}}
 {{- $items = append $items $spec -}}
 {{- end -}}
 {{- join "," $items -}}

@@ -4,6 +4,17 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [Unreleased]
+
+### Added
+
+- A catalog marked `protected` (the `ASTER_CATALOGS` seventh field `protected`,
+  or `catalogs[].protected` in the chart) browses with the signed-in user's
+  provider token instead of a server credential, so the catalog enforces
+  per-user authorization. A protected catalog that also carries a token or
+  credential refuses startup, and a browse with no unexpired session token is
+  refused rather than falling back to a server credential.
+
 ## [0.1.5] - 2026-12-18
 
 Patch release fixing startup on a database whose schema is not `public`.

@@ -153,7 +153,7 @@ evidence.
 
 | Provider | Current capability | Limit |
 |---|---|---|
-| Polaris | Browse Iceberg REST namespaces, tables and schemas. A tested, default-disabled adapter can list/load Generic Table metadata with format and optional base location. | Generic browsing is not enabled in runtime wiring; schema, Delta rows and per-user storage policy are unproved. |
+| Polaris | Browse Iceberg REST namespaces, tables and schemas. A tested, default-disabled adapter can list/load Generic Table metadata with format and optional base location. | Generic browsing is not enabled in runtime wiring; schema, Delta rows and per-user storage policy are unproved. The only catalog kind that supports `protected`, the caller-token passthrough that needs no server credential; every other kind refuses a protected entry at registration. |
 | Cube | Browse compiled semantic metadata read-only. | It is a metadata view, not a SQL execution target. |
 | OpenMetadata | Browse databases, schemas, tables and columns read-only. | It does not authorize Aster SQL. |
 | Nessie, Unity | Registered kinds with unavailable stub adapters. | Do not select them for a working catalog. |
@@ -174,14 +174,22 @@ it per query and trusts only the configured CA. The local V3b1b gate proves the
 service-token path with synthetic verified sessions, not a production issuer or
 rotation service.
 `ASTER_CATALOGS` accepts
-`id;kind;endpoint[;catalog[;token[;credential]]]` entries; the fourth field
-has provider-specific meaning. See [`AppConfig`](../crates/core/src/config.rs)
+`id;kind;endpoint[;catalog[;token[;credential[;protected|unprotected]]]]` entries;
+the fourth field has provider-specific meaning. See
+[`AppConfig`](../crates/core/src/config.rs)
 and the [provider matrix](provider-matrix.md) before editing deployment values.
 Keep tokens and credentials in the deployment's secret mechanism, not in docs or
 Git. `ASTER_DEFAULT_ENGINE` and `ASTER_DEFAULT_CATALOG` choose default IDs.
 The bare mock quickstart, Compose, Helm and local stack each declare a
 binding; an empty binding set refuses queries. Aster validates malformed,
 duplicate or unknown references at startup.
+
+**Protected catalog.** A catalog entry ending in `;protected` holds no server
+credential: the browse handlers carry the signed-in user's provider token to the
+catalog, so it enforces per-user authorization. A protected catalog that also
+sets `token` or `credential` refuses startup, and a browse with no unexpired
+session token is refused rather than falling back to a server credential. The
+chart exposes the flag as `catalogs[].protected`.
 
 **Provider-token passthrough.** A verified OIDC session keeps the provider
 access token while it is unexpired; the browser never receives it. A protected

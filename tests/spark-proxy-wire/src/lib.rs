@@ -480,6 +480,7 @@ mod tests {
                     catalog: Some("fixture".into()),
                     token: None,
                     credential: None,
+                    protected: false,
                 }],
                 catalog_bindings: vec![core::CatalogBindingConfig {
                     catalog: "polaris".into(),

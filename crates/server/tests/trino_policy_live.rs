@@ -165,6 +165,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
                 catalog: Some("v3b1b_catalog".into()),
                 token: None,
                 credential: None,
+                protected: false,
             }],
             catalog_bindings: vec![CatalogBindingConfig {
                 catalog: "polaris".into(),
