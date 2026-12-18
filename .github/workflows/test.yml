@@ -31,12 +31,21 @@ jobs:
     # and no privileged image.
     runs-on: ubuntu-latest
     steps:
-      # Pinned to a commit SHA, so the gate cannot change under a moving tag.
+      # Pinned to a commit SHA: a moving tag would let the gate change under us.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
-      # The downloaded crate sources, not the compiled tree. The debug target of
-      # this workspace is tens of gigabytes and a repository has 10 GB of cache
-      # in total, so a `target/` entry cannot be stored; the registry and the git
+      # `crates/server/build.rs` runs protoc through connectrpc-build, and the
+      # vendored proto tree imports `google/protobuf/*.proto` from protoc's
+      # include tree (devenv.nix sets PROTOC and PROTOC_INCLUDE). The runner
+      # image ships neither package.
+      - name: Install protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+
+      # The downloaded crate sources, not the compiled tree. A clean debug build
+      # of this workspace is about 23 GB and a repository has 10 GB of cache in
+      # total, so a `target/` entry cannot be stored; the registry and the git
       # database are what fit. The key carries the lockfile and the toolchain, so
       # a dependency or toolchain change refreshes the entry and an ordinary
       # source change is a hit.
