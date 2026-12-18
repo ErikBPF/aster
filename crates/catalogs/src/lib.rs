@@ -1315,6 +1315,16 @@ pub fn catalog_from_config(config: &CatalogConfig) -> Result<Arc<dyn Catalog>> {
             "protected catalog must not carry a server credential".into(),
         ));
     }
+    // Only Polaris implements caller-token passthrough. For any other kind the
+    // default `*_as` methods ignore the token, so `protected` would browse without
+    // one -- the opposite of what it promises. Refuse it here rather than let a
+    // deployment believe it enforces per-user authorization.
+    if config.protected && config.kind != "polaris" {
+        return Err(CoreError::Invalid(
+            "protected catalog requires an adapter with caller-token passthrough: only polaris supports it"
+                .into(),
+        ));
+    }
     if [&config.token, &config.credential]
         .into_iter()
         .flatten()

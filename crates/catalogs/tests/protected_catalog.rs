@@ -136,6 +136,16 @@ async fn an_unprotected_catalog_keeps_its_configured_credential() {
 }
 
 #[test]
+fn a_protected_catalog_requires_an_adapter_with_passthrough() {
+    let mut without_passthrough = config("http://catalog.invalid:8181", None, true);
+    without_passthrough.kind = "nessie".into();
+    let Err(error) = catalog_from_config(&without_passthrough) else {
+        panic!("a protected catalog must refuse an adapter that cannot forward the caller token");
+    };
+    assert!(error.to_string().contains("passthrough"), "{error}");
+}
+
+#[test]
 fn a_protected_catalog_rejects_a_server_credential() {
     let with_token = config("http://catalog.invalid:8181", Some("server-token"), true);
     let Err(error) = catalog_from_config(&with_token) else {

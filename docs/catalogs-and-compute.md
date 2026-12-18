@@ -153,7 +153,7 @@ evidence.
 
 | Provider | Current capability | Limit |
 |---|---|---|
-| Polaris | Browse Iceberg REST namespaces, tables and schemas. A tested, default-disabled adapter can list/load Generic Table metadata with format and optional base location. | Generic browsing is not enabled in runtime wiring; schema, Delta rows and per-user storage policy are unproved. |
+| Polaris | Browse Iceberg REST namespaces, tables and schemas. A tested, default-disabled adapter can list/load Generic Table metadata with format and optional base location. | Generic browsing is not enabled in runtime wiring; schema, Delta rows and per-user storage policy are unproved. The only catalog kind that supports `protected`, the caller-token passthrough that needs no server credential; every other kind refuses a protected entry at registration. |
 | Cube | Browse compiled semantic metadata read-only. | It is a metadata view, not a SQL execution target. |
 | OpenMetadata | Browse databases, schemas, tables and columns read-only. | It does not authorize Aster SQL. |
 | Nessie, Unity | Registered kinds with unavailable stub adapters. | Do not select them for a working catalog. |
