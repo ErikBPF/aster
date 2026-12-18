@@ -205,6 +205,12 @@
           "minimum": 1,
           "maximum": 65535
         },
+        "simMode": {
+          "type": "boolean"
+        },
+        "allowProtectedMetadata": {
+          "type": "boolean"
+        },
         "otlpEndpoint": {
           "type": "string"
         },

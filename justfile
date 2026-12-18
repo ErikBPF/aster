@@ -89,6 +89,12 @@ getting-started-check:
     set -euo pipefail
     python3 -B tests/getting-started.py
 
+# Binding for features/chart-sim-mode.feature; renders the chart only.
+chart-sim-mode-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash tests/chart-sim-mode.sh
+
 # Binding for docs/provider-matrix.md: every port is classified there and every
 # selection site refuses an unknown provider name.
 providers-check:
@@ -96,8 +102,8 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-lint
-    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart)"
+ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-sim-mode-check chart-lint
+    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
 release-check: ci chart-package

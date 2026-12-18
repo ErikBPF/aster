@@ -36,3 +36,6 @@ fail at template time instead of leaving a CrashLoopBackOff to diagnose.
 {{- if eq (int .Values.server.metricsPort) 8080 }}
 {{- fail "server.metricsPort must differ from the API port (8080)" }}
 {{- end }}
+{{- if and .Values.server.allowProtectedMetadata (not .Values.server.simMode) }}
+{{- fail "server.allowProtectedMetadata requires server.simMode: the server refuses the metadata policy without the simulation switch" }}
+{{- end }}
