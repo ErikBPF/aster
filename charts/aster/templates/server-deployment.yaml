@@ -90,6 +90,14 @@ spec:
               value: {{ .Values.server.bind | quote }}
             - name: ASTER_BASE_PATH
               value: {{ .Values.server.basePath | quote }}
+            {{- if .Values.server.simMode }}
+            - name: ASTER_SIM_MODE
+              value: "1"
+            {{- end }}
+            {{- if .Values.server.allowProtectedMetadata }}
+            - name: ASTER_ALLOW_PROTECTED_METADATA
+              value: "1"
+            {{- end }}
             - name: ASTER_NOTEBOOK_DIR
               value: {{ .Values.server.notebookDir | quote }}
             - name: ASTER_NOTEBOOK_BRANCH

@@ -107,6 +107,15 @@ server:
   # the only way in.
   grants: ""
   metricsPort: 9090
+  # Development escape hatches for a disposable cluster, off by default.
+  #
+  # `simMode` lets a StarRocks engine on a plain-HTTP endpoint keep a protected binding;
+  # the config guard otherwise refuses that combination. `allowProtectedMetadata` exposes
+  # catalog and engine names to a signed-in reader, and the server refuses it unless
+  # `simMode` is on too. Neither replaces per-caller data policy - do not set them where
+  # real data or real users are involved.
+  simMode: false
+  allowProtectedMetadata: false
   # OTLP endpoint for traces. Empty keeps tracing on stdout.
   otlpEndpoint: ""
   # `none` enables development login for a private throwaway cluster. Configure
