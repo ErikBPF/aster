@@ -39,6 +39,46 @@ check "justfile defines a ci gate" contains justfile '^ci:'
 check "the ci gate includes the repository contract" contains justfile 'repo-check'
 check "devenv enterTest runs just" contains devenv.nix 'just ci'
 
+# --- the gate runs in CI -----------------------------------------------------
+check "the test workflow exists" test -f .github/workflows/test.yml
+check "the test workflow runs on push and on pull requests" \
+  bash -c 'grep -Eq "^  push:" .github/workflows/test.yml && grep -Eq "^  pull_request:" .github/workflows/test.yml'
+# An unfiltered pull request trigger: the scenario says every pull request, and
+# a `paths` filter silently skips a PR that touches only the workflow, the
+# contracts or the docs.
+check "the test workflow runs on every pull request, not a path-filtered subset" \
+  bash -c '! awk "/^on:/{f=1;next} f && /^[a-zA-Z]/{f=0} f" .github/workflows/test.yml | grep -Eq "^[[:space:]]+paths:"'
+check "the test workflow runs the commands the gate runs" \
+  bash -c '
+    set -euo pipefail
+    grep -Fq "cargo fmt --all -- --check" .github/workflows/test.yml
+    grep -Fq "cargo clippy --workspace --all-targets -- -D warnings" .github/workflows/test.yml
+    grep -Fq "cargo test --workspace" .github/workflows/test.yml
+  '
+check "the test workflow restores the cargo cache and saves it whatever the outcome" \
+  bash -c '
+    set -euo pipefail
+    grep -Fq "actions/cache/restore@" .github/workflows/test.yml
+    grep -Fq "actions/cache/save@" .github/workflows/test.yml
+    grep -Eq "if: always\(\) && steps\.[a-z-]+\.outputs\.cache-hit != .true." .github/workflows/test.yml
+  '
+check "the test workflow cancels an in-flight run of the same ref" \
+  contains .github/workflows/test.yml 'cancel-in-progress: true'
+check "the test workflow installs the protoc the build scripts need" \
+  contains .github/workflows/test.yml 'protobuf-compiler'
+check "the test workflow installs the browser the S7 contract drives" \
+  contains .github/workflows/test.yml 'playwright install'
+check "every workflow action is pinned to a full commit SHA" \
+  bash -c '
+    set -euo pipefail
+    while IFS= read -r line; do
+      printf "%s" "$line" | grep -Eq "uses: *[^ ]+@[0-9a-f]{40}([[:space:]]|$)" || {
+        echo "unpinned action: ${line}" >&2
+        exit 1
+      }
+    done < <(grep -rh "uses:" .github/workflows/)
+  '
+
 # --- contracts sit next to their code ---------------------------------------
 check "the features recipe covers root and crate contracts" \
   bash -c 'grep -q "features/\*.feature" justfile && grep -q "crates/\*/features/\*.feature" justfile'

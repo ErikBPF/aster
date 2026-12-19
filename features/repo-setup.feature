@@ -20,6 +20,15 @@ Feature: Repository conventions and starting setup
     Then it checks formatting, lints, tests, behavior contracts and the repository contract
     And the devenv test entry point runs the same gate
 
+  Scenario: The gate also runs on every push and pull request
+    Then the test workflow runs the formatting, lint and test commands the gate runs
+    And it runs on every pull request, not a path-filtered subset
+    And it installs the build-time tools the runner image does not ship
+    And it installs the browser the contract harness drives
+    And it restores the cargo cache before the gate and saves it whatever the outcome
+    And every action it uses is pinned to a full commit SHA
+    And it cancels an in-flight run of the same ref
+
   Scenario: Behavior contracts sit next to their code
     Then every feature file declares a Feature and at least one Scenario
     And crate behavior files live under crates/<crate>/features/

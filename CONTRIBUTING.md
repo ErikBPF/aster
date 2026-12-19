@@ -104,7 +104,10 @@ minikube. Pin a digest for a release.
 
 1. Ground the change (behavior, callers, owners) before editing.
 2. Write/extend the `.feature` and the failing test first.
-3. Implement until `just ci` is green.
+3. Implement until `just ci` is green. A push or a pull request runs the
+   formatting, lint and test commands of the gate in the `test` workflow, on a
+   GitHub-hosted runner, so a contribution that adds no local environment still
+   gets a signal.
 4. Update the proposal in `platform` when a cross-repo decision changes, and the
    affected `.feature` in the same change. Update the relevant
    [handbook page](docs/README.md) when shipped behavior or an owner command

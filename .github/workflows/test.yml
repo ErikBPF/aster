@@ -1,0 +1,98 @@
+name: Test
+
+# Gate for the Rust workspace: format, lints, unit tests. Runs on push (the
+# first signal on a branch) and on pull requests.
+on:
+  push:
+  # No `paths` filter: the contract is every pull request, and a filter would
+  # silently skip a PR that touches only the workflow, the contracts or the docs.
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aster-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: fmt + clippy + test
+    # A native GitHub-hosted runner: the workspace is plain Rust plus protoc and
+    # a Playwright Chromium for the S7 browser contract, so the job needs no
+    # scale set and no privileged image.
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned to a commit SHA: a moving tag would let the gate change under us.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+      # `crates/server/build.rs` runs protoc through connectrpc-build, and the
+      # vendored proto tree imports `google/protobuf/*.proto` from protoc's
+      # include tree (devenv.nix sets PROTOC and PROTOC_INCLUDE). The runner
+      # image ships neither package.
+      - name: Install protoc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+
+      # `cargo test --workspace` includes the S7 contract, which drives a real
+      # browser through `tests/odcs-catalog-browser.py`: it imports Playwright and
+      # launches the Chromium named by ASTER_BROWSER_EXECUTABLE. devenv.nix
+      # provides both, the runner image ships neither, so the browser step panics
+      # and the whole Test leg fails without them.
+      - name: Install browser test dependencies
+        run: |
+          python3 -m pip install --user --break-system-packages playwright
+          python3 -m playwright install --with-deps chromium
+
+      # The downloaded crate sources, not the compiled tree. A clean debug build
+      # of this workspace is about 23 GB and a repository has 10 GB of cache in
+      # total, so a `target/` entry cannot be stored; the registry and the git
+      # database are what fit. The key carries the lockfile and the toolchain, so
+      # a dependency or toolchain change refreshes the entry and an ordinary
+      # source change is a hit.
+      #
+      # restore/save are split rather than the combined `actions/cache` action:
+      # the combined action saves in a post step gated on `success()`, so a
+      # failing gate never seeds the cache. `actions/cache/save` with
+      # `if: always()` saves whatever the job outcome.
+      - name: Restore cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v1-
+
+      # `rust-toolchain.toml` pins the channel and its components, so rustup
+      # installs the right toolchain on the first cargo call and the job needs no
+      # toolchain step of its own. The channel (1.98.1) is the one the devenv
+      # gate carries, so this job lints with the same clippy as `just ci`.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # The same three commands as `just ci`'s formatting, lint and test legs.
+      # The rest of the gate needs devenv (helm, kubeconform, a container
+      # engine), so it stays local.
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      # Saved regardless of the job outcome: a red gate must still seed the
+      # cache, which is exactly the case the combined action cannot cover.
+      # Skipped on an exact key hit (the entry already exists; saving it again
+      # fails) so the artifact store does not grow.
+      - name: Save cargo cache
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
