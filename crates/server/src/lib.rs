@@ -57,7 +57,7 @@ mod workspace_snapshot;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -3045,7 +3045,16 @@ pub fn app(state: Arc<AppState>) -> Router {
     if base.is_empty() {
         router
     } else {
-        Router::new().nest(&base, router)
+        // `nest` matches `/aster` and `/aster/<rest>` but not the bare `/aster/`,
+        // which is the form a browser asks for when the prefix is typed or linked
+        // with a trailing slash. A gateway that forwards the prefix unchanged
+        // cannot correct that, so answer the bare prefix and redirect to the one
+        // the mounted router serves.
+        let bare = format!("{base}/");
+        let target = base.clone();
+        Router::new()
+            .nest(&base, router)
+            .route(&bare, get(move || async move { Redirect::to(&target) }))
     }
 }
 

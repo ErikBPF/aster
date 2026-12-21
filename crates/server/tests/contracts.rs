@@ -881,6 +881,15 @@ async fn catalog_under_mount(world: &mut Contract) {
     world.send(request).await;
 }
 
+#[when(expr = "the bare mount with a trailing slash is requested")]
+async fn bare_mount_trailing_slash(world: &mut Contract) {
+    // `/aster/`. `get` prefixes the mount itself, so the request path is "/"
+    // under it: the bare prefix with a trailing slash, which `nest` does not
+    // match.
+    let request = world.get("/");
+    world.send(request).await;
+}
+
 #[when(expr = "the Connect endpoint is requested under the mount")]
 async fn connect_under_mount(world: &mut Contract) {
     let request = Request::builder()
