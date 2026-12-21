@@ -4,6 +4,30 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [0.1.7] - 2026-12-21
+
+Patch release answering the bare base path on a mounted deployment.
+
+### Fixed
+
+- A deployment behind a path-preserving gateway mounts its whole surface under a
+  prefix, and `nest` matches the prefix and the prefix with a path under it — but
+  not the bare prefix with a trailing slash, which is the form a browser asks for
+  when the URL is typed or linked with one. `/aster` answered 303 while `/aster/`
+  answered 404. The bare mount now redirects to the prefix, and the route is
+  registered only when a prefix is configured, so a deployment at the root is
+  unchanged.
+- `crates/server/features/base-path.feature` gains *"The bare mount with a
+  trailing slash is answered"*, bound in `crates/server/tests/contracts.rs`.
+
+### Changed
+
+- Helm chart version `0.1.7` defaults to the `v0.1.7` image.
+
+### Known limitations
+
+See [the 0.1.7 release notes](docs/releases/v0.1.7.md#known-limitations).
+
 ## [0.1.6] - 2026-12-18
 
 Feature release letting a catalog hold no credential and authorize every browse
