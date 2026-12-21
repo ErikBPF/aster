@@ -105,6 +105,7 @@ fn fixture() -> (
     .unwrap()];
     let sessions = Arc::new(InMemorySessions::new(3600));
     let state = AppState {
+        access: None,
         catalog_assets: None,
         skills: Arc::new(aster_core::skills::InMemorySkills::default()),
         mcp: None,
