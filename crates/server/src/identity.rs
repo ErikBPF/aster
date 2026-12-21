@@ -384,9 +384,15 @@ fn user_uuid_from_jwt(jwt: &str, claim: &str) -> Option<String> {
 fn display_name_from_jwt(jwt: &str, claim: &str) -> Option<String> {
     let value = verified_payload(jwt)?;
     let candidate = value.get(claim)?.as_str()?;
+    // A control character is refused, not stripped: `trim()` would remove a
+    // leading tab or a trailing newline and hand back the rest as if the claim
+    // had been clean, which is the failure mode this check exists to prevent.
+    // Test it on the raw claim, before any whitespace is trimmed.
+    if candidate.chars().any(char::is_control) {
+        return None;
+    }
     let trimmed = candidate.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 256 || trimmed.chars().any(char::is_control)
-    {
+    if trimmed.is_empty() || trimmed.chars().count() > 256 {
         return None;
     }
     Some(trimmed.to_string())
@@ -547,6 +553,18 @@ mod tests {
         assert_eq!(display_name_from_jwt(&control, "name"), None);
         let newline = jwt_with(r#"{"name":"Ali\nce"}"#);
         assert_eq!(display_name_from_jwt(&newline, "name"), None);
+        // The trim must not launder one either: a leading tab or a trailing
+        // newline would previously be trimmed away and the rest returned as if
+        // the claim had been clean.
+        let leading_tab = jwt_with(r#"{"name":"\talice"}"#);
+        assert_eq!(display_name_from_jwt(&leading_tab, "name"), None);
+        let trailing_newline = jwt_with(r#"{"name":"alice\n"}"#);
+        assert_eq!(display_name_from_jwt(&trailing_newline, "name"), None);
+        let trailing_carriage_return = jwt_with(r#"{"name":"alice\r"}"#);
+        assert_eq!(
+            display_name_from_jwt(&trailing_carriage_return, "name"),
+            None
+        );
         // Over the 256-character bound is refused whole, never truncated.
         let long = "a".repeat(257);
         let over = jwt_with(&format!(r#"{{"name":"{long}"}}"#));
