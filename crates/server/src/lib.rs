@@ -767,6 +767,7 @@ mod team_git_boot_tests {
             roles: vec![aster_core::Role::Viewer],
             groups: vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()],
             user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+            display_name: None,
         };
         assert!(teams.member("aster-editors", &principal).is_ok());
         principal.groups.clear();
@@ -1496,6 +1497,7 @@ pub(crate) async fn principal_with_session(
                     roles: record.roles,
                     groups: record.groups,
                     user_uuid: record.user_uuid,
+                    display_name: record.display_name,
                 };
                 if state.access.is_some() {
                     if !verified_session {
@@ -1543,6 +1545,7 @@ pub(crate) async fn principal_with_session(
             roles,
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         },
         false,
         None,
@@ -2642,6 +2645,7 @@ async fn team_session(
             roles: record.roles,
             groups: record.groups,
             user_uuid: record.user_uuid,
+            display_name: None,
         },
         sid,
     ))

@@ -495,6 +495,7 @@ async fn run_case_inner(
                 roles: vec![Role::Viewer],
                 groups: vec![GROUP.into()],
                 user_uuid: Some(USER.into()),
+                display_name: None,
             },
             None,
             now,

@@ -672,6 +672,7 @@ mod tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![],
             user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+            display_name: None,
         };
         let first = registry.authorized_config("qwen", &current).await.unwrap();
         assert_eq!(first.model, "shared-qwen");

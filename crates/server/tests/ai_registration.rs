@@ -179,6 +179,7 @@ impl IdentityProvider for TrustedIdentity {
             roles: vec![Role::Editor],
             groups: vec!["/org/analysts".into()],
             user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+            display_name: None,
         })
     }
 }
@@ -1184,6 +1185,7 @@ async fn personal_team_permission_refreshes_membership_without_shared_registry()
                 roles: vec![Role::Editor],
                 groups: vec!["analysts".into()],
                 user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+                display_name: None,
             },
             None,
             now,
@@ -1234,6 +1236,7 @@ async fn personal_generation_rechecks_current_role_after_session_downgrade() {
                 roles: vec![Role::Editor],
                 groups: vec![],
                 user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+                display_name: None,
             },
             None,
             now,
@@ -1348,6 +1351,7 @@ async fn personal_team_capability_does_not_override_git_policy_denial() {
                 roles: vec![Role::Editor],
                 groups: vec![local_group.into()],
                 user_uuid: Some(user.into()),
+                display_name: None,
             },
             None,
             now,

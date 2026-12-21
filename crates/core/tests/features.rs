@@ -83,6 +83,7 @@ async fn a_principal(world: &mut App, subject: String, roles: String) {
             .collect(),
         groups: vec![],
         user_uuid: None,
+        display_name: None,
     });
 }
 

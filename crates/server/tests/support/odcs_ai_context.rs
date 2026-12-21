@@ -463,6 +463,7 @@ pub async fn selected_flow(mode: &str) {
                 roles: vec![Role::Editor],
                 groups: vec![GROUP.into()],
                 user_uuid: Some(USER.into()),
+                display_name: None,
             },
             None,
             now,

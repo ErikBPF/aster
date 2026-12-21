@@ -409,6 +409,7 @@ async fn protected_query_requires_a_live_session_before_authenticated_engine_han
         roles: vec![Role::Editor],
         groups: vec![],
         user_uuid: None,
+        display_name: None,
     };
     let record = sessions
         .create_verified(&identity, None, now)
@@ -505,6 +506,7 @@ async fn a_verified_session_forwards_its_engine_token_to_the_protected_adapter()
         roles: vec![Role::Editor],
         groups: vec![],
         user_uuid: None,
+        display_name: None,
     };
     let record = sessions
         .create_verified_with_token(

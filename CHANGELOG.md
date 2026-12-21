@@ -4,6 +4,17 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [Unreleased]
+
+### Added
+
+- The app header shows the signed-in user's pretty name from the configured
+  `ASTER_IDP_DISPLAY_NAME_CLAIM` (default `preferred_username`) instead of the
+  pairwise OIDC subject. The name is display only: the subject stays the
+  authorization, ownership and grant key, and remains the header element's
+  `title`. An absent, blank, over-long or control-character claim falls back to
+  the subject.
+
 ## [0.1.7] - 2026-12-21
 
 Release carrying the Terraform-managed access policy and the base-path fix.

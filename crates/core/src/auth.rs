@@ -31,6 +31,10 @@ pub struct Principal {
     /// Stable signed user UUID. Old sessions and development identities have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_uuid: Option<String>,
+    /// Display-only pretty name from a configured verified claim. It is never
+    /// an authorization, ownership, grant or audit key: `subject` is that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// One administrator grant for use of a shared model. This only matches
@@ -98,6 +102,7 @@ mod tests {
             roles: vec![Role::Viewer],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         assert!(authorize(&principal, Action::ReadNotebook).is_ok());
         assert!(authorize(&principal, Action::RunQuery).is_err());
@@ -111,6 +116,7 @@ mod tests {
             roles: vec![Role::Admin],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         for action in [
             Action::ReadNotebook,
@@ -129,6 +135,7 @@ mod tests {
             roles: vec![Role::Viewer],
             groups: vec!["/org/analysts".into()],
             user_uuid: None,
+            display_name: None,
         };
         let group = SharedModelGrant::Group("/org/analysts".into());
         assert!(group.allows(&analyst));
@@ -141,6 +148,7 @@ mod tests {
             roles: vec![Role::Admin],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         assert!(!group.allows(&admin));
         assert!(SharedModelGrant::Role(Role::Editor).allows(&admin));

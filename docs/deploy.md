@@ -177,6 +177,11 @@ carrying a stable UUID. An absent or malformed claim leaves the session without
 that UUID. The claim alone does not enable shared-model access or fresh group
 revocation: the independent HTTPS API reader and registered team mapping are
 also required.
+`ASTER_IDP_DISPLAY_NAME_CLAIM` names the signed claim whose value the app header
+shows as a pretty name; it defaults to `preferred_username`. The value is
+display only: it never reaches an authorization, ownership, grant or audit
+decision, and the pairwise `sub` stays the key for all of them. An absent,
+blank, control-character or over-long claim falls back to showing the subject.
 
 OIDC login is browser-bound: `/login` places its unpredictable per-attempt state
 in a host-only, HttpOnly, SameSite=Lax cookie lasting five minutes. `/callback`

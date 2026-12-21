@@ -45,6 +45,9 @@ pub struct OidcConfig {
     /// Optional claim mapped by the deployed provider to its stable user UUID.
     /// Aster does not assume OIDC `sub` is an Authentik API UUID.
     pub user_uuid_claim: Option<String>,
+    /// Claim carrying the display-only pretty name. Authentik emits
+    /// `preferred_username`; the value never reaches an authorization decision.
+    pub display_name_claim: String,
     /// Scopes to request. Keycloak rejects a scope the realm does not define,
     /// so this is deployment configuration rather than a constant.
     pub scopes: Vec<String>,
@@ -62,6 +65,7 @@ impl std::fmt::Debug for OidcConfig {
             .field("editor_group", &self.editor_group)
             .field("groups_claim", &self.groups_claim)
             .field("user_uuid_claim", &self.user_uuid_claim)
+            .field("display_name_claim", &self.display_name_claim)
             .field("scopes", &self.scopes)
             .finish()
     }
@@ -92,6 +96,11 @@ impl OidcConfig {
             user_uuid_claim: std::env::var("ASTER_IDP_USER_UUID_CLAIM")
                 .ok()
                 .filter(|claim| !claim.trim().is_empty()),
+            display_name_claim: std::env::var("ASTER_IDP_DISPLAY_NAME_CLAIM")
+                .map(|claim| claim.trim().to_string())
+                .ok()
+                .filter(|claim| !claim.is_empty())
+                .unwrap_or_else(|| "preferred_username".into()),
             scopes: std::env::var("ASTER_IDP_SCOPES")
                 .map(|value| {
                     value
@@ -240,6 +249,8 @@ impl IdentityProvider for OidcProvider {
             .user_uuid_claim
             .as_deref()
             .and_then(|claim| user_uuid_from_jwt(&id_token.to_string(), claim));
+        let display_name =
+            display_name_from_jwt(&id_token.to_string(), &self.config.display_name_claim);
         let engine_token = engine_token(response.access_token().secret(), response.expires_in());
         Ok((
             Identity {
@@ -247,6 +258,7 @@ impl IdentityProvider for OidcProvider {
                 roles: map_roles(&groups, &self.config.admin_group, &self.config.editor_group),
                 groups,
                 user_uuid,
+                display_name,
             },
             engine_token,
         ))
@@ -362,6 +374,24 @@ fn user_uuid_from_jwt(jwt: &str, claim: &str) -> Option<String> {
     Some(candidate.to_ascii_lowercase())
 }
 
+/// Read the display-name claim out of an ID token that `openidconnect` has
+/// already validated. Display only: this value must never reach an
+/// authorization, ownership, grant or audit decision — `subject` is that key.
+/// Returns `None` rather than a partial value when the claim is absent, not a
+/// string, blank, over-long, or carries a control character. The bound is 256
+/// characters: generous for a human name while keeping a hostile provider from
+/// storing an unbounded string in every session.
+fn display_name_from_jwt(jwt: &str, claim: &str) -> Option<String> {
+    let value = verified_payload(jwt)?;
+    let candidate = value.get(claim)?.as_str()?;
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 256 || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 fn verified_payload(jwt: &str) -> Option<serde_json::Value> {
     let payload = jwt.split('.').nth(1)?;
     let bytes = B64
@@ -472,6 +502,60 @@ mod tests {
         assert_eq!(
             user_uuid_from_jwt(&jwt_with(r#"{"user_uuid":"alice"}"#), "user_uuid"),
             None
+        );
+    }
+
+    #[test]
+    fn display_name_reads_the_configured_claim_and_trims_it() {
+        let jwt = jwt_with(r#"{"sub":"opaque","preferred_username":"  Alice Example  "}"#);
+        assert_eq!(
+            display_name_from_jwt(&jwt, "preferred_username").as_deref(),
+            Some("Alice Example")
+        );
+        let custom = jwt_with(r#"{"sub":"opaque","name":"Ada"}"#);
+        assert_eq!(
+            display_name_from_jwt(&custom, "name").as_deref(),
+            Some("Ada")
+        );
+        assert_eq!(display_name_from_jwt(&custom, "email"), None);
+    }
+
+    #[test]
+    fn display_name_refuses_hostile_or_absent_claims() {
+        // Absent claim, non-string claim and an unreadable token.
+        assert_eq!(
+            display_name_from_jwt(&jwt_with(r#"{"sub":"x"}"#), "name"),
+            None
+        );
+        assert_eq!(
+            display_name_from_jwt(&jwt_with(r#"{"name":42}"#), "name"),
+            None
+        );
+        assert_eq!(display_name_from_jwt("not-a-jwt", "name"), None);
+        assert_eq!(display_name_from_jwt("", "name"), None);
+        // Empty and whitespace-only.
+        assert_eq!(
+            display_name_from_jwt(&jwt_with(r#"{"name":""}"#), "name"),
+            None
+        );
+        assert_eq!(
+            display_name_from_jwt(&jwt_with(r#"{"name":"   "}"#), "name"),
+            None
+        );
+        // A control character anywhere is refused, not stripped.
+        let control = jwt_with(r#"{"name":"Ali\u000ace"}"#);
+        assert_eq!(display_name_from_jwt(&control, "name"), None);
+        let newline = jwt_with(r#"{"name":"Ali\nce"}"#);
+        assert_eq!(display_name_from_jwt(&newline, "name"), None);
+        // Over the 256-character bound is refused whole, never truncated.
+        let long = "a".repeat(257);
+        let over = jwt_with(&format!(r#"{{"name":"{long}"}}"#));
+        assert_eq!(display_name_from_jwt(&over, "name"), None);
+        let at_bound = "a".repeat(256);
+        let ok = jwt_with(&format!(r#"{{"name":"{at_bound}"}}"#));
+        assert_eq!(
+            display_name_from_jwt(&ok, "name").map(|name| name.chars().count()),
+            Some(256)
         );
     }
 }

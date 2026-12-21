@@ -358,6 +358,7 @@ mod tests {
                 "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
             ],
             user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+            display_name: None,
         };
         let target = targets
             .configure("alpha", &principal, "example/alpha", "main", None)
