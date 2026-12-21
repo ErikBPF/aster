@@ -358,6 +358,11 @@ struct Contract {
     catalog_first_blob: Option<String>,
     catalog_first_revision: Option<String>,
     catalog: Option<String>,
+    /// Shared session store, so a scenario can mint a cookie session the
+    /// router resolves against the same store.
+    sessions: Option<Arc<InMemorySessions>>,
+    /// Cookie header for the session minted by the Given step.
+    session_cookie: Option<String>,
 }
 
 impl fmt::Debug for Contract {
@@ -553,7 +558,9 @@ impl Contract {
             sessions: if self.fail_sessions {
                 Arc::new(FailingSessions(InMemorySessions::new(3600)))
             } else {
-                Arc::new(InMemorySessions::new(3600))
+                self.sessions
+                    .get_or_insert_with(|| Arc::new(InMemorySessions::new(3600)))
+                    .clone()
             },
             handshakes: Arc::new(InMemoryHandshakes::new(300)),
             session_ttl_seconds: 3600,
@@ -1791,6 +1798,83 @@ async fn page_renders_cells(world: &mut Contract) {
     assert!(
         world.body.contains("id=\"nb\""),
         "notebook JSON not embedded"
+    );
+}
+
+/// Mints a verified session in the world's shared store, so a later cookie
+/// request is resolved by the router against the same record.
+async fn mint_verified_session(world: &mut Contract, display_name: Option<String>) {
+    let sessions = world
+        .sessions
+        .get_or_insert_with(|| Arc::new(InMemorySessions::new(3600)))
+        .clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let record = sessions
+        .create_verified(
+            &Identity {
+                subject: "alice".into(),
+                roles: vec![Role::Editor],
+                groups: vec![],
+                user_uuid: None,
+                display_name,
+            },
+            None,
+            now,
+        )
+        .await
+        .expect("verified session");
+    world.session_cookie = Some(format!("aster_session={}", record.sid));
+}
+
+#[given(expr = "a verified session for subject {string} with display name {string}")]
+async fn verified_session_with_display_name(world: &mut Contract, subject: String, name: String) {
+    assert_eq!(subject, "alice", "the harness mints alice's session");
+    mint_verified_session(world, Some(name)).await;
+}
+
+#[given(expr = "a verified session for subject {string} with no display name")]
+async fn verified_session_without_display_name(world: &mut Contract, subject: String) {
+    assert_eq!(subject, "alice", "the harness mints alice's session");
+    mint_verified_session(world, None).await;
+}
+
+#[when("the browser opens the index page with that session")]
+async fn open_index_with_session(world: &mut Contract) {
+    let cookie = world.session_cookie.clone().expect("a session cookie");
+    let request = Request::builder()
+        .method("GET")
+        .uri("/")
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("request");
+    world.send(request).await;
+}
+
+#[when(expr = "the browser opens the {string} notebook page with that session")]
+async fn open_notebook_page_with_session(world: &mut Contract, id: String) {
+    let cookie = world.session_cookie.clone().expect("a session cookie");
+    let request = Request::builder()
+        .method("GET")
+        .uri(format!("/notebooks/{id}"))
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("request");
+    world.send(request).await;
+}
+
+#[then(expr = "the header shows {string} and titles the subject {string}")]
+async fn header_shows(world: &mut Contract, shown: String, subject: String) {
+    let marker = format!(
+        "<code class=\"subject\" title=\"{}\">{}</code>",
+        subject, shown
+    );
+    assert!(
+        world.body.contains(&marker),
+        "header is missing {marker}: {}",
+        world.body
     );
 }
 
