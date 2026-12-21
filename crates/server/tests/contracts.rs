@@ -240,11 +240,16 @@ impl Catalog for StubCatalog {
 }
 
 /// Fails every grant lookup, so readiness can observe a metadata outage.
-struct FailingGrants;
+struct FailingGrants {
+    connected: bool,
+}
 
 #[async_trait::async_trait]
 impl Grants for FailingGrants {
     async fn ready(&self) -> aster_core::Result<()> {
+        if self.connected {
+            return Ok(());
+        }
         Err(CoreError::Storage("metadata store unavailable".into()))
     }
     async fn allowed(&self, _: &str, _: &EngineId) -> aster_core::Result<bool> {
@@ -312,6 +317,7 @@ struct Contract {
     notebook_write: Arc<tokio::sync::Mutex<()>>,
     grants: Option<Arc<InMemoryGrants>>,
     fail_metadata: bool,
+    fail_grants: bool,
     fail_sessions: bool,
     audit: Option<Arc<InMemoryAudit>>,
     user_state: Option<Arc<InMemoryUserState>>,
@@ -522,8 +528,10 @@ impl Contract {
             config,
             engines,
             catalogs,
-            grants: if self.fail_metadata {
-                Arc::new(FailingGrants)
+            grants: if self.fail_metadata || self.fail_grants {
+                Arc::new(FailingGrants {
+                    connected: !self.fail_metadata,
+                })
             } else {
                 grants_dyn(self)
             },
@@ -932,6 +940,11 @@ async fn connect_dispatched(world: &mut Contract) {
 #[given(expr = "the metadata store is unavailable")]
 async fn metadata_store_unavailable(world: &mut Contract) {
     world.fail_metadata = true;
+}
+
+#[given(expr = "the metadata store responds but the grants table is unavailable")]
+async fn grants_table_unavailable(world: &mut Contract) {
+    world.fail_grants = true;
 }
 
 #[given(expr = "the session store is unavailable")]

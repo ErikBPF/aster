@@ -1607,7 +1607,15 @@ async fn healthz() -> &'static str {
 
 /// Probe runtime stores even when all shared grants come from a file.
 async fn readyz(State(state): State<Arc<AppState>>) -> (StatusCode, &'static str) {
-    let metadata = state.grants.ready().await.is_ok();
+    let metadata = if state.access.is_some() {
+        state.grants.ready().await.is_ok()
+    } else {
+        state
+            .grants
+            .allowed("readiness-probe", &EngineId::new("readiness-probe"))
+            .await
+            .is_ok()
+    };
     let sessions = state.sessions.get("readiness-probe", now()).await.is_ok();
     if metadata && sessions {
         (StatusCode::OK, "ok")
