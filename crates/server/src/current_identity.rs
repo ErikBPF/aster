@@ -1,5 +1,4 @@
-//! Request-time identity check for eventual shared-model use. This helper is
-//! not connected to ordinary routes until the authoritative provider is proven.
+//! Current Authentik membership for protected operations.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -110,6 +109,14 @@ impl AuthentikCurrentIdentity {
             .build()
             .map_err(|_| unavailable())?;
         Ok(self)
+    }
+
+    pub(crate) fn managed(origin: &str, token: String, editor: Option<&str>) -> Result<Self> {
+        let mut reader = Self::build(origin, token, None)?;
+        reader.editor_group_uuid = editor
+            .map(|id| uuid(id).ok_or_else(unavailable))
+            .transpose()?;
+        Ok(reader)
     }
 
     /// Team Git needs current group UUIDs without the shared-model role map.
@@ -327,6 +334,34 @@ pub(crate) async fn refresh_for_shared(
     })
 }
 
+// Handlers can resolve the caller through several paths in one HTTP request.
+// Share that lookup only inside the request, never across session requests.
+tokio::task_local! {
+    static MEMBERSHIP: std::sync::Arc<tokio::sync::OnceCell<Option<Principal>>>;
+}
+
+pub(crate) async fn request_scope(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    MEMBERSHIP
+        .scope(Default::default(), next.run(request))
+        .await
+}
+
+pub(crate) async fn managed_principal(state: &AppState, caller: &Principal) -> Result<Principal> {
+    let provider = state.current_identity.as_deref().ok_or_else(unavailable)?;
+    let lookup = || async { refresh_for_shared(provider, caller).await.ok() };
+    let current = if let Ok(cell) = MEMBERSHIP.try_with(Clone::clone) {
+        cell.get_or_init(lookup).await.clone()
+    } else {
+        lookup().await
+    };
+    current
+        .filter(|p| p.subject == caller.subject && p.user_uuid == caller.user_uuid)
+        .ok_or_else(unavailable)
+}
+
 /// Require a verified OIDC session and a fresh current identity. The isolated
 /// no-IdP development header seam may administer a test registry, but neither
 /// a development-created session nor a production dev header can use it.
@@ -346,6 +381,9 @@ pub(crate) async fn current_principal(
     isolated_dev_admin: bool,
 ) -> std::result::Result<Principal, ApiError> {
     let (caller, verified, _) = principal_with_session(state, headers).await?;
+    if verified && state.access.is_some() {
+        return Ok(caller);
+    }
     if verified {
         let provider = state.current_identity.as_deref().ok_or_else(unavailable)?;
         return Ok(refresh_for_shared(provider, &caller).await?);
@@ -503,7 +541,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let provider = AuthentikCurrentIdentity {
+        let mut provider = AuthentikCurrentIdentity {
             origin: reqwest::Url::parse(&origin).unwrap(),
             token: "disposable-token".into(),
             admin_group_uuid: Some(PARENT.into()),
@@ -520,6 +558,18 @@ mod tests {
         assert!(first.groups.contains(&PARENT.to_string()));
         assert!(first.groups.contains(&OTHER_PARENT.to_string()));
         assert_eq!(first.roles, vec![Role::Admin]);
+        let managed = AuthentikCurrentIdentity::managed(
+            "https://id.example.invalid",
+            "disposable".into(),
+            Some(CHILD),
+        )
+        .unwrap();
+        provider.admin_group_uuid = managed.admin_group_uuid;
+        provider.editor_group_uuid = managed.editor_group_uuid;
+        assert_eq!(
+            provider.current(USER).await.unwrap().roles,
+            vec![Role::Editor]
+        );
         member.store(false, std::sync::atomic::Ordering::SeqCst);
         let removed = provider.current(USER).await.unwrap();
         assert_eq!(removed.groups, Vec::<String>::new());

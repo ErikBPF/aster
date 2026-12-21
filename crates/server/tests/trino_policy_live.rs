@@ -14,6 +14,9 @@ use axum::{
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "support/managed_compute.rs"]
+mod managed_compute;
+
 struct NoNotebooks;
 
 struct RegisteredCatalog(CatalogId);
@@ -53,7 +56,7 @@ impl NotebookStore for NoNotebooks {
     }
 }
 
-async fn query(app: &Router, sid: &str, connect: bool) -> (StatusCode, Value) {
+async fn query(app: &Router, sid: &str, connect: bool, sql: &str) -> (StatusCode, Value) {
     let path = if connect {
         "/aster.v1.Aster/RunQuery"
     } else {
@@ -69,10 +72,10 @@ async fn query(app: &Router, sid: &str, connect: bool) -> (StatusCode, Value) {
     }
     let body = if connect {
         json!({"engine":"trino-protected", "catalogContext":"polaris",
-               "sql":"SELECT id, label FROM polaris.sales.orders ORDER BY id"})
+               "sql":sql})
     } else {
         json!({"engine":"trino-protected", "catalog_context":"polaris",
-               "sql":"SELECT id, label FROM polaris.sales.orders ORDER BY id"})
+               "sql":sql})
     };
     let response = app
         .clone()
@@ -104,8 +107,6 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
     let mut catalogs = CatalogRegistry::new();
     catalogs.register(Arc::new(RegisteredCatalog(CatalogId::new("polaris"))));
     let grants = Arc::new(InMemoryGrants::new());
-    grants.grant("alice", "trino-protected");
-    grants.grant("bob", "trino-protected");
     let sessions = Arc::new(InMemorySessions::new(3600));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -117,7 +118,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
                 subject: "alice".into(),
                 roles: vec![Role::Editor],
                 groups: vec![],
-                user_uuid: None,
+                user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
             },
             None,
             now,
@@ -130,7 +131,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
                 subject: "bob".into(),
                 roles: vec![Role::Editor],
                 groups: vec![],
-                user_uuid: None,
+                user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
             },
             None,
             now,
@@ -138,7 +139,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         .await
         .unwrap();
     let audit = Arc::new(InMemoryAudit::new());
-    let state = AppState {
+    let mut state = AppState {
         catalog_assets: None,
         skills: Arc::new(aster_core::skills::InMemorySkills::default()),
         mcp: None,
@@ -189,6 +190,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         llm: Arc::new(InMemoryLlm::new()),
         shared_models: None,
         current_identity: None,
+        access: None,
         shared_model_use_enabled: false,
         conversations: Arc::new(InMemoryConversations::default()),
         exchanges: Arc::new(InMemoryExchanges::default()),
@@ -205,9 +207,11 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         metrics: Arc::new(Metrics::new()),
     };
     state.config.validate_catalog_bindings().unwrap();
+    managed_compute::enable(&mut state, "polaris", "trino-protected");
     let app = app(Arc::new(state));
     for connect in [false, true] {
-        let (status, result) = query(&app, &alice.sid, connect).await;
+        let sql = "SELECT id, label FROM polaris.sales.orders ORDER BY id";
+        let (status, result) = query(&app, &alice.sid, connect, sql).await;
         assert_eq!(status, StatusCode::OK, "Alice route response: {result}");
         let rows = if connect {
             Value::Array(
@@ -222,7 +226,23 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
             result["rows"].clone()
         };
         assert_eq!(rows, json!([[1, "alpha"], [2, "beta"]]));
-        let (status, result) = query(&app, &bob.sid, connect).await;
+        let (status, result) = query(
+            &app,
+            &alice.sid,
+            connect,
+            "SELECT * FROM tpch.tiny.orders LIMIT 1",
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::OK,
+            "qualified SQL bypassed Trino policy"
+        );
+        assert!(
+            result.to_string().contains("Access Denied"),
+            "expected Trino denial: {result}"
+        );
+        let (status, result) = query(&app, &bob.sid, connect, sql).await;
         assert_ne!(
             status,
             StatusCode::OK,
@@ -234,10 +254,10 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         );
     }
     let events = audit.events().await.unwrap();
-    assert_eq!(events.len(), 4);
+    assert_eq!(events.len(), 6);
     assert_eq!(
         events.iter().map(|event| event.ok).collect::<Vec<_>>(),
-        vec![true, false, true, false]
+        vec![true, false, false, true, false, false]
     );
     assert!(events
         .iter()

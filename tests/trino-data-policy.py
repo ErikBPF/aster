@@ -130,6 +130,8 @@ def generate_trino_config(work, values):
         "tables": [
             {"user": "^fixture_admin$", "catalog": "^polaris$", "schema": "^sales$",
              "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
+            {"user": "^fixture_admin$", "catalog": "^tpch$", "schema": "^tiny$",
+             "table": "^orders$", "privileges": ["SELECT"]},
             {"user": "^alice$", "catalog": "^polaris$", "schema": "^sales$",
              "table": "^orders$", "privileges": ["SELECT"]},
             {"user": "^bob$", "catalog": "^polaris$", "schema": "^sales$",
@@ -429,8 +431,10 @@ def main():
                                 "SELECT id, label FROM polaris.sales.orders", "Access Denied")
             expect_query_denied(trino, context, service_token, "bob",
                                 "SELECT id FROM polaris.sales.storage_probe", "S3")
-            expect_query_denied(trino, context, service_token, "alice",
-                                "SELECT * FROM tpch.tiny.orders LIMIT 1", "Access Denied")
+            qualified = "SELECT * FROM tpch.tiny.orders LIMIT 1"
+            if len(trino_query(trino, context, service_token, "fixture_admin", qualified)) != 1:
+                raise AssertionError("missing cross-catalog positive control")
+            expect_query_denied(trino, context, service_token, "alice", qualified, "Access Denied")
             expect_http_status(trino + "/v1/statement", 401, context=context,
                                user="alice", body=b"SELECT 1")
             expect_query_denied(trino, context, service_token, "intruder",

@@ -120,6 +120,7 @@ fn test_state_with_llm(llm: Arc<InMemoryLlm>) -> AppState {
         llm,
         shared_models: None,
         current_identity: None,
+        access: None,
         shared_model_use_enabled: false,
         conversations: Arc::new(InMemoryConversations::default()),
         exchanges: Arc::new(InMemoryExchanges::default()),

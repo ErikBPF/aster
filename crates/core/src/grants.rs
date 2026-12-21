@@ -10,6 +10,7 @@ use crate::error::{CoreError, Result};
 /// dev, and by the Postgres metadata store in the server.
 #[async_trait]
 pub trait Grants: Send + Sync {
+    async fn ready(&self) -> Result<()>;
     async fn allowed(&self, subject: &str, engine: &EngineId) -> Result<bool>;
 }
 
@@ -54,6 +55,9 @@ impl InMemoryGrants {
 
 #[async_trait]
 impl Grants for InMemoryGrants {
+    async fn ready(&self) -> Result<()> {
+        Ok(())
+    }
     async fn allowed(&self, subject: &str, engine: &EngineId) -> Result<bool> {
         Ok(self.allowed_sync(subject, engine))
     }

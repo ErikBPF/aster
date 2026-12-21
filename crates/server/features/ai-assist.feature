@@ -1,3 +1,4 @@
+# Legacy configuration. Managed deployments follow terraform-access.feature.
 @contract @unautomated
 # Contract-only: the unit tests in crates/core/src/llm.rs and crates/server/src/ai.rs
 # execute these behaviors today; binding them to a Gherkin runner is tracked in the

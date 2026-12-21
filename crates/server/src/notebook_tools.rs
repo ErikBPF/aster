@@ -89,6 +89,7 @@ async fn save(
 
 async fn authorize_pending(
     state: &AppState,
+    p: &Principal,
     headers: &HeaderMap,
     conversation: &Conversation,
 ) -> Result<()> {
@@ -97,7 +98,7 @@ async fn authorize_pending(
     if let Some(pending) = &conversation.pending {
         context.messages.push(pending.user.clone());
     }
-    crate::ai_context::history(state, headers, &context).await?;
+    crate::ai_context::history(state, headers, p, &context).await?;
     crate::conversations::skill_context(state, headers, &context, None, Some(&[])).await?;
     Ok(())
 }
@@ -171,7 +172,10 @@ pub(crate) async fn resume(
             "confirmation expired or turn is not awaiting this action; reload its status".into(),
         ));
     }
-    authorize_pending(state, headers, &conversation).await?;
+    if state.access.is_some() {
+        crate::ai::resolve_helper(state, headers, p, Some(&pending.user.helper), "chat").await?;
+    }
+    authorize_pending(state, p, headers, &conversation).await?;
     conversation.pending.as_mut().unwrap().phase = "executing".into();
     let reserved = save(state, p, key, conversation).await?;
     let next = dispatch(state, headers, p, key, reserved).await?;
@@ -274,11 +278,13 @@ async fn drive(
             )
             .await;
         }
-        if let Err(error) = authorize_pending(state, headers, &conversation).await {
+        if let Err(error) = authorize_pending(state, p, headers, &conversation).await {
             return failed(state, p, key, conversation, error).await;
         }
         let config =
-            match crate::ai::resolve_helper(state, headers, p, Some(&turn.user.helper)).await {
+            match crate::ai::resolve_helper(state, headers, p, Some(&turn.user.helper), "chat")
+                .await
+            {
                 Ok(c) => c,
                 Err(error) => return failed(state, p, key, conversation, error).await,
             };

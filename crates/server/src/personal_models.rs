@@ -20,7 +20,16 @@ pub(crate) fn team_member(state: &AppState, principal: &Principal, team: &str) -
     }
 }
 pub(crate) async fn allowed(state: &AppState, principal: &Principal) -> Result<bool> {
-    if !state.personal_models_enabled || authorize(principal, Action::WriteNotebook).is_err() {
+    if !state.personal_models_enabled {
+        return Ok(false);
+    }
+    if let Some(policy) = &state.access {
+        return Ok(policy
+            .models
+            .keys()
+            .any(|id| crate::ai::selectable(policy, principal, id, None)));
+    }
+    if authorize(principal, Action::WriteNotebook).is_err() {
         return Ok(false);
     }
     let policy = state.personal_model_policy.get().await?;
@@ -58,6 +67,9 @@ pub(crate) async fn replace(
     teams: Vec<String>,
 ) -> Result<PersonalModelPolicy> {
     let principal = current(state, headers).await?;
+    if state.access.is_some() {
+        return Err(CoreError::Unauthorized("policy is read only".into()));
+    }
     authorize(&principal, Action::Administer)?;
     for team in &teams {
         let exists = state

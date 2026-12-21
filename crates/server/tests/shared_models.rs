@@ -61,6 +61,7 @@ async fn app_with_personal_helpers() -> Router {
         llm: Arc::new(InMemoryLlm::new()),
         shared_models: Some(Arc::new(shared_models)),
         current_identity: None,
+        access: None,
         shared_model_use_enabled: false,
         conversations: Arc::new(InMemoryConversations::default()),
         exchanges: Arc::new(InMemoryExchanges::default()),

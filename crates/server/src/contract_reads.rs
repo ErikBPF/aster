@@ -55,7 +55,10 @@ async fn prepare_inner(
     object: &str,
     bounded: bool,
 ) -> Result<Value> {
-    let context = read(state, headers, Some((path, digest))).await?;
+    let principal = crate::current_identity::current_principal(state, headers, false)
+        .await
+        .map_err(|_| denied())?;
+    let context = read_for_principal(state, &principal, Some((path, digest))).await?;
     let index = object
         .strip_prefix("/schema/")
         .and_then(|s| s.parse::<usize>().ok())
@@ -81,7 +84,10 @@ async fn prepare_inner(
         [(config, physical)] => {
             binding = json!({"status":"resolved","version":config.version,"catalog":physical.catalog,
                 "namespaceSegments":physical.namespace_segments,"physicalName":physical.physical_name});
-            if crate::require_catalog_metadata(state, &physical.catalog).is_err() {
+            if crate::require_catalog_metadata(state, &principal, &physical.catalog).is_err() {
+                if state.access.is_some() {
+                    binding = json!({"status":"missing"});
+                }
                 json!({"status":"denied"})
             } else if let Some(catalog) = state
                 .catalogs

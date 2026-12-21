@@ -1135,3 +1135,32 @@ notebook-ai-browser:
 mock-assistant-e2e:
     python3 tests/mock-assistant-test.py
     python3 tests/mock-assistant-e2e.py
+
+# Managed access gates must fail if a named test disappears or is ignored.
+access-admin-validation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    report=$(mktemp)
+    trap 'rm -f "$report"' EXIT
+    cargo test -p aster-server --lib access_tests:: | tee "$report"
+    grep -Fq 'test result: ok. 3 passed; 0 failed; 0 ignored;' "$report"
+    echo ACCESS_ADMIN_OK
+
+access-compute-validation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    report=$(mktemp)
+    trap 'rm -f "$report"' EXIT
+    cargo test -p aster-server --test backend_identity managed_compute_obeys_exact_pairs_and_ignores_database_grants -- --exact | tee "$report"
+    grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$report"
+    python3 tests/access-compute-browser.py
+    echo ACCESS_COMPUTE_OK
+
+access-ai-validation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    report=$(mktemp)
+    trap 'rm -f "$report"' EXIT
+    cargo test -p aster-server --test conversations managed_ai_viewer_with_chat_grant -- --exact | tee "$report"
+    grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$report"
+    echo ACCESS_AI_OK

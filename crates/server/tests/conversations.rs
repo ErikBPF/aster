@@ -54,6 +54,19 @@ async fn setup_with(
     catalogs: CatalogRegistry,
     contracts: Vec<DataContract>,
 ) -> (Router, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
+    let (state, seen, task) = fixture(store, catalogs, contracts).await;
+    (app(Arc::new(state)), seen, task)
+}
+
+async fn fixture(
+    store: Arc<dyn ConversationStore>,
+    catalogs: CatalogRegistry,
+    contracts: Vec<DataContract>,
+) -> (
+    AppState,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let captured = seen.clone();
     let mock = Router::new().route(
@@ -119,7 +132,7 @@ async fn setup_with(
             .await
             .unwrap();
     }
-    let state = Arc::new(AppState {
+    let state = AppState {
         catalog_assets: None,
         skills: Arc::new(aster_core::skills::InMemorySkills::default()),
         mcp: None,
@@ -157,6 +170,7 @@ async fn setup_with(
         llm,
         shared_models: None,
         current_identity: None,
+        access: None,
         shared_model_use_enabled: false,
         compiled_contracts: None,
         contracts: Arc::new(contracts),
@@ -169,8 +183,8 @@ async fn setup_with(
         identity: None,
         dev_login: true,
         metrics: Arc::new(Metrics::new()),
-    });
-    (app(state), seen, task)
+    };
+    (state, seen, task)
 }
 async fn rpc(app: &Router, method: &str, who: &str, role: &str, body: Value) -> (u16, Value) {
     let mut req = Request::builder()
@@ -1038,5 +1052,186 @@ async fn session_deletion_is_owned_revision_checked_and_does_not_resurrect() {
         .0,
         200
     );
+    task.abort();
+}
+
+struct ChatAuthority(Mutex<CurrentIdentity>);
+
+#[async_trait::async_trait]
+impl CurrentIdentityProvider for ChatAuthority {
+    async fn current(&self, _: &str) -> Result<CurrentIdentity> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    async fn group_exists(&self, _: &str) -> Result<bool> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn managed_ai_viewer_with_chat_grant() {
+    let (mut state, seen, task) = fixture(
+        Arc::new(InMemoryConversations::default()),
+        CatalogRegistry::new(),
+        vec![],
+    )
+    .await;
+    let group = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let uuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let authority = Arc::new(ChatAuthority(Mutex::new(CurrentIdentity {
+        active: true,
+        user_uuid: uuid.into(),
+        roles: vec![Role::Viewer],
+        groups: vec![group.into()],
+    })));
+    state.current_identity = Some(authority.clone());
+    state.dev_login = false;
+    let mut config = state.llm.get("alice", "go").await.unwrap().unwrap();
+    state.access=Some(Arc::new(serde_json::from_value(json!({
+        "version":1,"revision":"r7",
+        "groups":{(group):{"profile":"user","catalogs":[],"compute":[],"ai":[{"model":"summary","action":"chat"}]}},
+        "models":{"summary":{"model":"test","base_url":config.base_url,"token_env":"ASTER_AI_TOKEN_SUMMARY"}}
+    })).unwrap()));
+    let secrets = InMemorySecrets::new();
+    secrets.set("ASTER_AI_TOKEN_SUMMARY", "fixture");
+    state.secrets = Arc::new(secrets);
+    config.id = "wrong".into();
+    config.base_url.push_str("/other");
+    state.llm.put(config).await.unwrap();
+    let session = state
+        .sessions
+        .create_verified(
+            &Identity {
+                subject: "alice".into(),
+                roles: vec![Role::Viewer],
+                groups: vec![],
+                user_uuid: Some(uuid.into()),
+            },
+            None,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64,
+        )
+        .await
+        .unwrap();
+    let history = state.conversations.clone();
+    let preferences = state.user_state.clone();
+    let router = app(Arc::new(state));
+    for (action, expected) in [("chat", 2), ("generate_sql", 0)] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/llm?action={action}"))
+                    .header("cookie", format!("aster_session={}", session.sid))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let payload = to_bytes(response.into_body(), 4096).await.unwrap();
+        let models = serde_json::from_slice::<Value>(&payload).unwrap();
+        assert_eq!(models.as_array().unwrap().len(), expected);
+        assert!(!models.to_string().contains("wrong"));
+    }
+    let call = |uri: &str, body: Value| {
+        router.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("cookie", format!("aster_session={}", session.sid))
+                .header("content-type", "application/json")
+                .header("connect-protocol-version", "1")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let send = |helper: &str, revision: &str| {
+        call(
+            "/aster.v1.Aster/SendMessage",
+            json!({"notebook":"sales","helper":helper,"prompt":"hello","expectedRevision":revision}),
+        )
+    };
+    let select = |helper: &str| {
+        call(
+            "/aster.v1.Aster/PutNotebookHelper",
+            json!({"notebook":"sales","helper":helper}),
+        )
+    };
+    assert_eq!(select("shared/summary").await.unwrap().status(), 200);
+    assert_eq!(select("personal/wrong").await.unwrap().status(), 403);
+    assert_eq!(send("personal/go", "0").await.unwrap().status(), 200);
+    assert_eq!(send("shared/summary", "1").await.unwrap().status(), 200);
+    assert_eq!(send("personal/wrong", "2").await.unwrap().status(), 403);
+    for helper in ["personal/go", "shared/summary"] {
+        assert_eq!(
+            call("/api/ai", json!({"helper":helper,"prompt":"hello"}))
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    // A persisted confirmation must be checked against the stored action, even
+    // if the client names a different helper when resuming the turn.
+    let mut conversation = history.get("alice", "sales").await.unwrap();
+    conversation.pending = Some(aster_core::conversation::ToolTurn {
+        id: "pending".into(),
+        user: conversation.messages[2].clone(),
+        messages: vec![],
+        tools: vec![],
+        call: Some(aster_core::conversation::NotebookToolCall {
+            connection: "fixture".into(),
+            tool: "write".into(),
+            arguments: "{}".into(),
+            call_id: "call".into(),
+            confirmation: "nonce".into(),
+        }),
+        phase: "confirmation".into(),
+        calls: 0,
+        expires_at: i64::MAX,
+    });
+    let pending = history
+        .save_turn("alice", "sales", 2, conversation)
+        .await
+        .unwrap();
+    authority.0.lock().unwrap().groups.clear();
+    let response=call("/aster.v1.Aster/SendMessage",json!({
+        "notebook":"sales","session":pending.id,"helper":"personal/go","toolConfirmation":"nonce","expectedRevision":"3"
+    })).await.unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(history.get("alice", "sales").await.unwrap().revision, 3);
+    assert_eq!(send("personal/go", "3").await.unwrap().status(), 403);
+    assert_eq!(send("shared/summary", "3").await.unwrap().status(), 403);
+    let choice = call(
+        "/aster.v1.Aster/GetNotebookHelper",
+        json!({"notebook":"sales"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(choice.status(), 200);
+    let payload = to_bytes(choice.into_body(), 1024).await.unwrap();
+    assert!(serde_json::from_slice::<Value>(&payload).unwrap()["helper"].is_null());
+    assert_eq!(
+        preferences
+            .get_helper("alice", "sales")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("shared/summary")
+    );
+    authority.0.lock().unwrap().roles = vec![Role::Admin];
+    assert_eq!(
+        call(
+            "/aster.v1.Aster/PutPersonalModelPolicy",
+            json!({"subjects":["alice"],"expectedRevision":"0"})
+        )
+        .await
+        .unwrap()
+        .status(),
+        403
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
     task.abort();
 }

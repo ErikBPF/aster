@@ -31,8 +31,9 @@ identity simulation uses a protected StarRocks binding and a dev-only metadata
 policy. Notebook commits stay in a local
 Git checkout. Configured catalog/engine bindings restrict application routing,
 but per-user backend data policy, Polaris generic Delta reads and GitHub sync
-remain planned. An opt-in admin-only encrypted shared-model registry exists;
-group grants and ordinary-user shared use remain planned.
+remain planned. [Terraform-managed access](docs/deploy.md#terraform-managed-access)
+supports group-scoped compute and AI, with a read-only Admin view.
+The legacy writable shared-model registry remains a separate mode.
 See the [handbook](docs/README.md) for the current behavior and accepted drafts.
 
 ## Start locally

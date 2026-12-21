@@ -244,6 +244,9 @@ struct FailingGrants;
 
 #[async_trait::async_trait]
 impl Grants for FailingGrants {
+    async fn ready(&self) -> aster_core::Result<()> {
+        Err(CoreError::Storage("metadata store unavailable".into()))
+    }
     async fn allowed(&self, _: &str, _: &EngineId) -> aster_core::Result<bool> {
         Err(CoreError::Storage("metadata store unavailable".into()))
     }
@@ -534,6 +537,7 @@ impl Contract {
             llm: Arc::new(InMemoryLlm::new()),
             shared_models: None,
             current_identity: None,
+            access: None,
             shared_model_use_enabled: false,
             compiled_contracts: None,
             contracts: Arc::new(Vec::new()),

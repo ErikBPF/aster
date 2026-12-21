@@ -121,14 +121,29 @@ fn health_badge(health: Health) -> String {
 
 /// Application shell: sticky topbar with the navigation, the caller's identity
 /// and the page status line, then the page body.
-fn layout(base: &str, current: &str, title: &str, principal: &Principal, body: &str) -> String {
-    let role = principal
-        .roles
-        .iter()
-        .max()
-        .map(|role| role.to_string())
-        .unwrap_or_else(|| "viewer".into());
-    let links = nav(
+fn layout(
+    policy: Option<&aster_core::AccessPolicy>,
+    base: &str,
+    current: &str,
+    title: &str,
+    principal: &Principal,
+    body: &str,
+) -> String {
+    let role = if let Some(policy) = policy {
+        if policy.admin(principal) {
+            "admin".to_string()
+        } else {
+            "user".to_string()
+        }
+    } else {
+        principal
+            .roles
+            .iter()
+            .max()
+            .map(|role| role.to_string())
+            .unwrap_or_else(|| "viewer".into())
+    };
+    let mut links = nav(
         base,
         current,
         &[
@@ -138,6 +153,9 @@ fn layout(base: &str, current: &str, title: &str, principal: &Principal, body: &
             ("ai", "/settings/llm", "ai"),
         ],
     );
+    if policy.is_some_and(|p| p.admin(principal)) {
+        links.push_str(&nav(base, current, &[("admin", "/admin", "Admin")]));
+    }
     let mut out = String::from(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
@@ -146,8 +164,9 @@ fn layout(base: &str, current: &str, title: &str, principal: &Principal, body: &
     out.push_str("<style>");
     out.push_str(CSS);
     out.push_str(&format!(
-        "</style></head><body><header class=\"topbar\">\
+        "</style></head><body data-managed=\"{}\"><header class=\"topbar\">\
          <a class=\"brand\" href=\"{}\">aster</a>",
+        policy.is_some(),
         with_base(base, "/"),
     ));
     out.push_str(&format!("<nav class=\"nav\">{links}</nav>"));
@@ -175,6 +194,45 @@ fn layout(base: &str, current: &str, title: &str, principal: &Principal, body: &
     out.push_str(JS);
     out.push_str("</script></body></html>");
     out
+}
+
+pub async fn admin(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let caller = principal(&state, &headers).await?;
+    let policy = state
+        .access
+        .as_deref()
+        .filter(|p| p.admin(&caller))
+        .ok_or_else(|| CoreError::Unauthorized("administrator required".into()))?;
+    let mut body = format!("<h1>Admin</h1><p>Active revision <code>{}</code> · Managed by Terraform</p><table><caption>Group permissions</caption><thead><tr><th>Group</th><th>Profile</th><th>Catalogs</th><th>Catalog / compute</th><th>Model / action</th></tr></thead><tbody>", escape(&policy.revision));
+    for (id, group) in &policy.groups {
+        let compute = group
+            .compute
+            .iter()
+            .map(|g| format!("{} / {}", g.catalog, g.engine))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ai = group
+            .ai
+            .iter()
+            .map(|g| format!("{} / {}", g.model, g.action))
+            .collect::<Vec<_>>()
+            .join(", ");
+        body.push_str(&format!("<tr><th scope=\"row\"><code>{}</code></th><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            escape(id),escape(&group.profile),escape(&group.catalogs.join(", ")),escape(&compute),escape(&ai)));
+    }
+    body.push_str("</tbody></table>");
+    Ok(Html(layout(
+        Some(policy),
+        &state.config.base_path,
+        "admin",
+        "Admin",
+        &caller,
+        &body,
+    ))
+    .into_response())
 }
 
 pub async fn workspace_index(
@@ -213,7 +271,15 @@ pub async fn workspace_index(
         workspaces.len(),
         crate::workspace::MAX_WORKSPACES
     );
-    Ok(Html(layout(base, "notebooks", "Workspaces", &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "notebooks",
+        "Workspaces",
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 pub async fn workspace_view(
@@ -247,7 +313,15 @@ pub async fn workspace_view(
         escape(&workspace),
         escape(&view.name)
     );
-    Ok(Html(layout(base, "notebooks", &view.name, &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "notebooks",
+        &view.name,
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 pub async fn workspace_notebook_view(
@@ -279,7 +353,7 @@ pub async fn workspace_notebook_view(
         head: &draft.head,
     };
     let body = notebook_body(base, &draft.notebook, &draft.revision, None, Some(&context));
-    Ok(Html(layout(base, "notebooks", &draft.notebook.title, &principal, &format!("<div class=\"durable-workspace\"><ul id=\"workspace-open-tabs\" aria-label=\"Open notebooks\"></ul>{body}</div>"))).into_response())
+    Ok(Html(layout(state.access.as_deref(), base, "notebooks", &draft.notebook.title, &principal, &format!("<div class=\"durable-workspace\"><ul id=\"workspace-open-tabs\" aria-label=\"Open notebooks\"></ul>{body}</div>"))).into_response())
 }
 
 struct DurableNotebookContext<'a> {
@@ -350,7 +424,15 @@ pub async fn index(
          <button class=\"btn primary\">Create</button></form></div>{resume}{notebooks}",
         subject = escape(&principal.subject),
     );
-    Ok(Html(layout(base, "notebooks", "aster", &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "notebooks",
+        "aster",
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 pub async fn notebook_view(
@@ -377,6 +459,7 @@ pub async fn notebook_view(
         None,
     );
     Ok(Html(layout(
+        state.access.as_deref(),
         base,
         "notebooks",
         &snapshot.notebook.title,
@@ -421,6 +504,7 @@ pub async fn team_notebook_view(
         None,
     );
     Ok(Html(layout(
+        state.access.as_deref(),
         base,
         "notebooks",
         &snapshot.notebook.title,
@@ -853,7 +937,15 @@ pub async fn catalog(
          </section></div>",
         docs = if state.catalog_assets.is_some() { "enabled" } else { "disabled" },
     );
-    Ok(Html(layout(base, "catalog", "catalog", &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "catalog",
+        "catalog",
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 fn contract_context(base: &str) -> String {
@@ -898,12 +990,12 @@ pub async fn physical_catalog(
         .catalogs
         .list()
         .iter()
-        .any(|entry| crate::catalog_metadata_visible(&state, &entry.id().0))
+        .any(|entry| crate::catalog_metadata_visible(&state, &principal, &entry.id().0))
     {
         body.push_str("<div class=\"empty\">no catalogs registered</div>");
     }
     for catalog in state.catalogs.list() {
-        if !crate::catalog_inventory::visible(&state, &headers, &catalog.id().0).await {
+        if !crate::catalog_inventory::visible(&state, &principal, &headers, &catalog.id().0).await {
             continue;
         }
         let id = catalog.id().to_string();
@@ -915,7 +1007,7 @@ pub async fn physical_catalog(
             kind = escape(catalog.kind()),
             health = health_badge(health),
         ));
-        match crate::catalog_inventory::namespaces(&state, &headers, &id).await {
+        match crate::catalog_inventory::namespaces(&state, &principal, &headers, &id).await {
             Ok(namespaces) if namespaces.is_empty() => {
                 body.push_str("<p class=\"status\">no namespaces</p>")
             }
@@ -942,7 +1034,15 @@ pub async fn physical_catalog(
         }
         body.push_str("</div></div>");
     }
-    Ok(Html(layout(base, "catalog", "catalog", &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "catalog",
+        "catalog",
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 pub async fn catalog_inventory_page(
@@ -990,6 +1090,7 @@ pub async fn catalog_inventory_page(
     body.push_str(&contract_context(base));
     body.push_str("</details>");
     Ok(Html(layout(
+        state.access.as_deref(),
         base,
         "catalog",
         "contracts and query context",
@@ -1010,6 +1111,7 @@ pub async fn contracts(
     authorize(&principal, Action::ReadNotebook)?;
     if state.compiled_contracts.is_some() {
         return Ok(Html(layout(
+            state.access.as_deref(),
             base,
             "contracts",
             "contracts and query context",
@@ -1058,7 +1160,15 @@ pub async fn contracts(
         }
         body.push_str("</div></div>");
     }
-    Ok(Html(layout(base, "contracts", "contracts", &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "contracts",
+        "contracts",
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 pub async fn catalog_namespace(
@@ -1071,10 +1181,11 @@ pub async fn catalog_namespace(
         return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
-    crate::require_catalog_metadata(&state, &id)?;
+    crate::require_catalog_metadata(&state, &principal, &id)?;
 
     let segments = decode_namespace(&namespace)?;
-    let tables = crate::catalog_inventory::tables(&state, &headers, &id, &segments).await?;
+    let tables =
+        crate::catalog_inventory::tables(&state, &principal, &headers, &id, &segments).await?;
 
     let mut items = String::new();
     for descriptor in &tables {
@@ -1101,6 +1212,7 @@ pub async fn catalog_namespace(
         count = tables.len(),
     );
     Ok(Html(layout(
+        state.access.as_deref(),
         base,
         "catalog",
         &format!("{id}/{namespace}"),
@@ -1120,7 +1232,7 @@ pub async fn catalog_table(
         return Ok(sign_in_redirect(base));
     };
     authorize(&principal, Action::ReadNotebook)?;
-    crate::require_catalog_metadata(&state, &id)?;
+    crate::require_catalog_metadata(&state, &principal, &id)?;
 
     let catalog = state
         .catalogs
@@ -1131,12 +1243,17 @@ pub async fn catalog_table(
         namespace: decode_namespace(&namespace)?.join("."),
         name: table.clone(),
     };
-    let descriptor =
-        crate::catalog_inventory::tables(&state, &headers, &id, &table_ref.namespace_segments)
-            .await?
-            .into_iter()
-            .find(|entry| entry.table.name == table)
-            .ok_or_else(|| CoreError::NotFound("unknown table".into()))?;
+    let descriptor = crate::catalog_inventory::tables(
+        &state,
+        &principal,
+        &headers,
+        &id,
+        &table_ref.namespace_segments,
+    )
+    .await?
+    .into_iter()
+    .find(|entry| entry.table.name == table)
+    .ok_or_else(|| CoreError::NotFound("unknown table".into()))?;
     let namespace_url = escape(&catalog_path(base, &[&id, &namespace]));
     if !descriptor.schema_available {
         let body = format!(
@@ -1157,6 +1274,7 @@ pub async fn catalog_table(
             ),
         );
         return Ok(Html(layout(
+            state.access.as_deref(),
             base,
             "catalog",
             &format!("{id}/{namespace}/{table}"),
@@ -1192,6 +1310,7 @@ pub async fn catalog_table(
         count = schema.columns.len(),
     );
     Ok(Html(layout(
+        state.access.as_deref(),
         base,
         "catalog",
         &format!("{id}/{namespace}/{table}"),
@@ -1216,7 +1335,15 @@ pub async fn llm_settings(
          <p role=\"status\">Loading skills and models…</p></section>",
         escape(&principal.subject),
     );
-    Ok(Html(layout(base, "ai", "AI workspace", &principal, &body)).into_response())
+    Ok(Html(layout(
+        state.access.as_deref(),
+        base,
+        "ai",
+        "AI workspace",
+        &principal,
+        &body,
+    ))
+    .into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -1360,14 +1487,14 @@ mod tests {
             groups: vec![],
             user_uuid: None,
         };
-        let shell = super::layout("/aster", "catalog", "catalog", &principal, "");
+        let shell = super::layout(None, "/aster", "catalog", "catalog", &principal, "");
         assert!(shell.contains("href=\"/aster/catalog\""), "{shell}");
         assert!(shell.contains("href=\"/aster/logout\""), "{shell}");
         assert!(shell.contains("src=\"/aster/assets/marked.js\""), "{shell}");
         assert!(shell.contains("window.ASTER_BASE=\"/aster\""), "{shell}");
         let nest = super::nav("/aster", "catalog", &[("catalog", "/catalog", "catalog")]);
         assert!(nest.contains("href=\"/aster/catalog\""), "{nest}");
-        let root = super::layout("", "catalog", "catalog", &principal, "");
+        let root = super::layout(None, "", "catalog", "catalog", &principal, "");
         assert!(root.contains("href=\"/catalog\""), "{root}");
         assert!(root.contains("window.ASTER_BASE=\"\""), "{root}");
         assert_eq!(super::with_base("", "/x"), "/x");

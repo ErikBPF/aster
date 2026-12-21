@@ -17,6 +17,7 @@ use aster_core::{
     Role, SecretStore, SessionRegistry, UserState, WorkingState,
 };
 
+mod access;
 mod ai;
 mod ai_context;
 mod api;
@@ -79,6 +80,7 @@ pub use telemetry::{metrics_router, Metrics};
 /// in-memory stores and a stub engine.
 pub struct AppState {
     pub config: AppConfig,
+    pub access: Option<Arc<aster_core::AccessPolicy>>,
     pub engines: EngineRegistry,
     pub catalogs: CatalogRegistry,
     /// Optional local Git checkout for catalog Markdown and images.
@@ -137,6 +139,7 @@ pub struct AppState {
 
 async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
     config.validate_catalog_bindings()?;
+    let access = access::load(&config).await?;
     if std::env::var("ASTER_ALLOW_PROTECTED_METADATA").as_deref() == Ok("1")
         && std::env::var("ASTER_SIM_MODE").as_deref() != Ok("1")
     {
@@ -158,7 +161,11 @@ async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
         );
     }
 
-    let seeds = parse_grants(&std::env::var("ASTER_GRANTS").unwrap_or_default());
+    let seeds = if access.is_some() {
+        Vec::new()
+    } else {
+        parse_grants(&std::env::var("ASTER_GRANTS").unwrap_or_default())
+    };
 
     // Where a secret lives is a provider decision; the process asks for a key.
     let database_url = secrets.get("DATABASE_URL").await?;
@@ -180,9 +187,13 @@ async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
         None => None,
     };
     let personal_models_enabled = metadata_kind == "memory" || personal_keys.is_some();
-    let mut personal_model_destinations = Some(DestinationPolicy::parse(
-        &std::env::var("ASTER_PERSONAL_MODEL_ALLOWED_ORIGINS").unwrap_or_default(),
-    )?);
+    let mut personal_model_destinations = if access.is_some() {
+        None
+    } else {
+        Some(DestinationPolicy::parse(
+            &std::env::var("ASTER_PERSONAL_MODEL_ALLOWED_ORIGINS").unwrap_or_default(),
+        )?)
+    };
     let metadata = providers::metadata(
         &metadata_kind,
         database_url.as_deref(),
@@ -191,6 +202,18 @@ async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
     )
     .await?;
 
+    if access.is_some() {
+        anyhow::ensure!(
+            [
+                "ASTER_SHARED_MODELS_ENABLED",
+                "ASTER_SHARED_MODEL_AUTHORITY_ENABLED",
+                "ASTER_SHARED_MODEL_USE_ENABLED"
+            ]
+            .iter()
+            .all(|key| std::env::var_os(key).is_none_or(|value| value == "0")),
+            "managed access policy cannot use the legacy shared-model registry"
+        );
+    }
     let shared_models = match std::env::var("ASTER_SHARED_MODELS_ENABLED")
         .unwrap_or_else(|_| "0".into())
         .as_str()
@@ -312,7 +335,16 @@ async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
         tracing::warn!("ASTER_DEV_LOGIN set; the dev identity seam is accepted alongside SSO");
     }
 
-    let mcp = match secrets.get("ASTER_MCP_KEYS").await? {
+    anyhow::ensure!(
+        access.is_none() || !dev_login,
+        "managed access policy requires verified OIDC without development login"
+    );
+    let mcp_keys = if access.is_none() {
+        secrets.get("ASTER_MCP_KEYS").await?
+    } else {
+        None
+    };
+    let mcp = match mcp_keys {
         Some(keyset) => {
             let active = std::env::var("ASTER_MCP_ACTIVE_KEY")?;
             let mut registry = crate::mcp::McpRegistry::new(
@@ -388,61 +420,68 @@ async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
     if shared_model_use_enabled && !authority_enabled {
         anyhow::bail!("shared-model use requires current identity authority");
     }
-    let current_identity: Option<Arc<dyn aster_core::CurrentIdentityProvider>> =
-        match authority_enabled
-            || ai_authority_enabled
-            || team_git_enabled
-            || team_policy_file.is_some()
-        {
-            false => None,
-            true => {
-                if authority_enabled && shared_models.is_none() {
-                    anyhow::bail!("shared-model authority needs a registry");
-                }
-                if identity_kind != "oidc"
-                    || identity.is_none()
-                    || std::env::var("ASTER_IDP_USER_UUID_CLAIM")
-                        .ok()
-                        .is_none_or(|claim| claim.trim().is_empty())
-                {
-                    anyhow::bail!(
-                        "team Git/shared-model authority needs OIDC and a signed user UUID claim"
-                    );
-                }
-                let required = |name| {
-                    std::env::var(name)
-                        .ok()
-                        .filter(|value| !value.trim().is_empty())
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("{name} is required for shared-model authority")
-                        })
-                };
-                let origin = required("ASTER_AUTHENTIK_API_ORIGIN")?;
-                let token = aster_core::require(&*secrets, "ASTER_AUTHENTIK_READ_TOKEN").await?;
-                let reader = if authority_enabled || ai_authority_enabled || workspaces_enabled {
-                    let admin_group = required("ASTER_AUTHENTIK_ADMIN_GROUP_UUID")?;
-                    let editor_group = required("ASTER_AUTHENTIK_EDITOR_GROUP_UUID")?;
-                    current_identity::AuthentikCurrentIdentity::new(
-                        &origin,
-                        token,
-                        &admin_group,
-                        &editor_group,
-                    )?
-                } else {
-                    current_identity::AuthentikCurrentIdentity::new_for_team_git(&origin, token)?
-                };
-                let reader = if let Ok(path) = std::env::var("ASTER_AUTHENTIK_CA_FILE") {
-                    let pem = tokio::task::spawn_blocking(move || {
-                        odcs_intake::read_regular(std::path::Path::new(&path), 65536)
-                    })
-                    .await??;
-                    reader.with_ca(&pem)?
-                } else {
-                    reader
-                };
-                Some(Arc::new(reader))
+    let current_identity: Option<Arc<dyn aster_core::CurrentIdentityProvider>> = match access
+        .is_some()
+        || authority_enabled
+        || ai_authority_enabled
+        || team_git_enabled
+        || team_policy_file.is_some()
+    {
+        false => None,
+        true => {
+            if authority_enabled && shared_models.is_none() {
+                anyhow::bail!("shared-model authority needs a registry");
             }
-        };
+            if identity_kind != "oidc"
+                || identity.is_none()
+                || std::env::var("ASTER_IDP_USER_UUID_CLAIM")
+                    .ok()
+                    .is_none_or(|claim| claim.trim().is_empty())
+            {
+                anyhow::bail!(
+                    "team Git/shared-model authority needs OIDC and a signed user UUID claim"
+                );
+            }
+            let required = |name| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("{name} is required for shared-model authority"))
+            };
+            let origin = required("ASTER_AUTHENTIK_API_ORIGIN")?;
+            let token = aster_core::require(&*secrets, "ASTER_AUTHENTIK_READ_TOKEN").await?;
+            let reader = if access.is_some() {
+                current_identity::AuthentikCurrentIdentity::managed(
+                    &origin,
+                    token,
+                    std::env::var("ASTER_AUTHENTIK_EDITOR_GROUP_UUID")
+                        .ok()
+                        .as_deref(),
+                )?
+            } else if authority_enabled || ai_authority_enabled || workspaces_enabled {
+                let admin_group = required("ASTER_AUTHENTIK_ADMIN_GROUP_UUID")?;
+                let editor_group = required("ASTER_AUTHENTIK_EDITOR_GROUP_UUID")?;
+                current_identity::AuthentikCurrentIdentity::new(
+                    &origin,
+                    token,
+                    &admin_group,
+                    &editor_group,
+                )?
+            } else {
+                current_identity::AuthentikCurrentIdentity::new_for_team_git(&origin, token)?
+            };
+            let reader = if let Ok(path) = std::env::var("ASTER_AUTHENTIK_CA_FILE") {
+                let pem = tokio::task::spawn_blocking(move || {
+                    odcs_intake::read_regular(std::path::Path::new(&path), 65536)
+                })
+                .await??;
+                reader.with_ca(&pem)?
+            } else {
+                reader
+            };
+            Some(Arc::new(reader))
+        }
+    };
 
     let mut workspace_hosting = None;
     let team_git_targets = if team_git_enabled {
@@ -564,6 +603,7 @@ async fn build_state(config: AppConfig) -> anyhow::Result<Arc<AppState>> {
     let metrics = Arc::new(Metrics::new());
     let catalog_assets = crate::catalog_assets::CatalogAssets::from_env()?.map(Arc::new);
     Ok(Arc::new(AppState {
+        access,
         config,
         engines,
         catalogs,
@@ -1132,7 +1172,12 @@ pub(crate) async fn execute_query(
     let mut engine_id = body.engine.clone().map(EngineId::new);
 
     let started = Instant::now();
-    let outcome = match authorize(principal, aster_core::Action::RunQuery) {
+    let admitted = match &state.access {
+        Some(policy) if policy.can_query(principal) => Ok(()),
+        Some(_) => Err(CoreError::Unauthorized("compute access denied".into())),
+        None => authorize(principal, aster_core::Action::RunQuery),
+    };
+    let outcome = match admitted {
         Ok(()) => {
             run_attempt(
                 state,
@@ -1238,12 +1283,23 @@ async fn run_attempt(
     let engine_id = engine_id
         .as_ref()
         .ok_or_else(|| CoreError::Invalid("no engine selected and no default".into()))?;
-    let engine = state
-        .engines
-        .get(engine_id)
-        .ok_or_else(|| CoreError::NotFound("unknown engine".into()))?;
-    authorize_engine(state.grants.as_ref(), &principal.subject, engine_id).await?;
-    let binding = resolve_catalog_binding(state, engine_id, body)?;
+    let engine = state.engines.get(engine_id).ok_or_else(|| {
+        if state.access.is_some() {
+            CoreError::Unauthorized("compute access denied".into())
+        } else {
+            CoreError::NotFound("unknown engine".into())
+        }
+    })?;
+    let binding = if let Some(policy) = &state.access {
+        // Unknown and forbidden targets must not disclose different inventory details.
+        resolve_catalog_binding(state, engine_id, body)
+            .ok()
+            .filter(|binding| managed_compute(policy, principal, binding))
+            .ok_or_else(|| CoreError::Unauthorized("compute access denied".into()))?
+    } else {
+        authorize_engine(state.grants.as_ref(), &principal.subject, engine_id).await?;
+        resolve_catalog_binding(state, engine_id, body)?
+    };
     if binding.policy == aster_core::BindingPolicy::Protected && !verified_session {
         return Err(CoreError::Unauthorized(
             "protected catalog requires a verified session".into(),
@@ -1359,7 +1415,19 @@ fn allow_protected_metadata() -> bool {
     std::env::var("ASTER_ALLOW_PROTECTED_METADATA").is_ok_and(|value| value == "1")
 }
 
-pub(crate) fn catalog_metadata_visible(state: &AppState, id: &str) -> bool {
+fn managed_compute(
+    policy: &aster_core::AccessPolicy,
+    principal: &Principal,
+    binding: &aster_core::CatalogBindingConfig,
+) -> bool {
+    binding.policy == aster_core::BindingPolicy::Protected
+        && policy.compute(principal, &binding.catalog, &binding.engine)
+}
+
+pub(crate) fn catalog_metadata_visible(state: &AppState, principal: &Principal, id: &str) -> bool {
+    if let Some(policy) = &state.access {
+        return policy.visible(principal, id);
+    }
     let allow_protected = allow_protected_metadata();
     if !allow_protected && protected_catalogs_present(state) {
         return false;
@@ -1370,8 +1438,12 @@ pub(crate) fn catalog_metadata_visible(state: &AppState, id: &str) -> bool {
     })
 }
 
-pub(crate) fn require_catalog_metadata(state: &AppState, id: &str) -> Result<(), CoreError> {
-    if catalog_metadata_visible(state, id) {
+pub(crate) fn require_catalog_metadata(
+    state: &AppState,
+    principal: &Principal,
+    id: &str,
+) -> Result<(), CoreError> {
+    if catalog_metadata_visible(state, principal, id) {
         Ok(())
     } else {
         Err(CoreError::Unauthorized(
@@ -1381,7 +1453,8 @@ pub(crate) fn require_catalog_metadata(state: &AppState, id: &str) -> Result<(),
 }
 
 pub(crate) fn require_unscoped_metadata(state: &AppState) -> Result<(), CoreError> {
-    if protected_catalogs_present(state)
+    if state.access.is_some()
+        || protected_catalogs_present(state)
         || (state.config.catalog_bindings.is_empty() && !state.contracts.is_empty())
     {
         Err(CoreError::Unauthorized(
@@ -1418,16 +1491,21 @@ pub(crate) async fn principal_with_session(
                 } else {
                     None
                 };
-                return Ok((
-                    Principal {
-                        subject: record.subject,
-                        roles: record.roles,
-                        groups: record.groups,
-                        user_uuid: record.user_uuid,
-                    },
-                    verified_session,
-                    engine_token,
-                ));
+                let mut principal = Principal {
+                    subject: record.subject,
+                    roles: record.roles,
+                    groups: record.groups,
+                    user_uuid: record.user_uuid,
+                };
+                if state.access.is_some() {
+                    if !verified_session {
+                        return Err(
+                            CoreError::Unauthorized("verified session required".into()).into()
+                        );
+                    }
+                    principal = current_identity::managed_principal(state, &principal).await?;
+                }
+                return Ok((principal, verified_session, engine_token));
             }
             // Fail closed (D20): an unknown, revoked or expired session is not a
             // signed-in caller, and a store failure must not fall through to the
@@ -1440,7 +1518,7 @@ pub(crate) async fn principal_with_session(
         }
     }
 
-    if !state.dev_login {
+    if state.access.is_some() || !state.dev_login {
         return Err(CoreError::Unauthorized("sign in required".into()).into());
     }
 
@@ -1527,16 +1605,9 @@ async fn healthz() -> &'static str {
     "ok"
 }
 
-/// Readiness touches both durable dependencies: the metadata store through a
-/// grant lookup and the session store through a session read. Liveness stays
-/// shallow so a dependency outage does not restart the process.
+/// Probe runtime stores even when all shared grants come from a file.
 async fn readyz(State(state): State<Arc<AppState>>) -> (StatusCode, &'static str) {
-    let probe = EngineId::new("readiness-probe");
-    let metadata = state
-        .grants
-        .allowed("readiness-probe", &probe)
-        .await
-        .is_ok();
+    let metadata = state.grants.ready().await.is_ok();
     let sessions = state.sessions.get("readiness-probe", now()).await.is_ok();
     if metadata && sessions {
         (StatusCode::OK, "ok")
@@ -1579,8 +1650,16 @@ async fn list_engines(
         summaries.push(EngineSummary {
             id: info.id,
             kind: info.kind,
-            endpoint: info.endpoint,
-            routing_group: info.routing_group,
+            endpoint: if state.access.is_some() {
+                String::new()
+            } else {
+                info.endpoint
+            },
+            routing_group: if state.access.is_some() {
+                None
+            } else {
+                info.routing_group
+            },
             health: engine.health().await,
         });
     }
@@ -1599,7 +1678,7 @@ pub(crate) async fn available_engines(
 ) -> Result<Vec<Arc<dyn aster_core::QueryEngine>>, CoreError> {
     authorize(principal, aster_core::Action::ReadNotebook)?;
     if let Some(context) = requested_context {
-        require_catalog_metadata(state, context)?;
+        require_catalog_metadata(state, principal, context)?;
     }
     if state.config.catalog_bindings.is_empty() {
         return Err(CoreError::Invalid(
@@ -1630,10 +1709,14 @@ pub(crate) async fn available_engines(
         if state.config.catalog_bindings.iter().any(|binding| {
             candidates.contains(binding.catalog.as_str())
                 && binding.engine == id.0
-                && (binding.policy == aster_core::BindingPolicy::Unprotected
-                    || (allow_protected_metadata()
-                        && binding.policy == aster_core::BindingPolicy::Protected))
-        }) && state.grants.allowed(&principal.subject, id).await?
+                && match &state.access {
+                    Some(policy) => managed_compute(policy, principal, binding),
+                    None => {
+                        binding.policy == aster_core::BindingPolicy::Unprotected
+                            || allow_protected_metadata()
+                    }
+                }
+        }) && (state.access.is_some() || state.grants.allowed(&principal.subject, id).await?)
         {
             available.push(engine);
         }
@@ -1649,7 +1732,7 @@ async fn list_catalogs(
     authorize(&principal, aster_core::Action::ReadNotebook)?;
     let mut summaries = Vec::new();
     for catalog in state.catalogs.list() {
-        if !catalog_inventory::visible(&state, &headers, &catalog.id().0).await {
+        if !catalog_inventory::visible(&state, &principal, &headers, &catalog.id().0).await {
             continue;
         }
         summaries.push(CatalogSummary {
@@ -1723,9 +1806,9 @@ async fn list_namespaces(
 ) -> Result<Json<Vec<aster_core::Namespace>>, ApiError> {
     let principal = principal(&state, &headers).await?;
     authorize(&principal, aster_core::Action::ReadNotebook)?;
-    require_catalog_metadata(&state, &id)?;
+    require_catalog_metadata(&state, &principal, &id)?;
     Ok(Json(
-        catalog_inventory::namespaces(&state, &headers, &id).await?,
+        catalog_inventory::namespaces(&state, &principal, &headers, &id).await?,
     ))
 }
 
@@ -1736,7 +1819,7 @@ async fn list_tables(
 ) -> Result<Json<Vec<aster_core::TableDescriptor>>, ApiError> {
     let principal = principal(&state, &headers).await?;
     authorize(&principal, aster_core::Action::ReadNotebook)?;
-    require_catalog_metadata(&state, &id)?;
+    require_catalog_metadata(&state, &principal, &id)?;
     if state.compiled_contracts.is_none() {
         let catalog = state
             .catalogs
@@ -1751,7 +1834,7 @@ async fn list_tables(
     }
     let segments = aster_core::catalog::namespace_segments(&namespace, &[])?;
     Ok(Json(
-        catalog_inventory::tables(&state, &headers, &id, &segments).await?,
+        catalog_inventory::tables(&state, &principal, &headers, &id, &segments).await?,
     ))
 }
 
@@ -1787,6 +1870,7 @@ fn catalog_entity(
 
 async fn require_entity_visible(
     state: &AppState,
+    principal: &Principal,
     headers: &HeaderMap,
     entity: &crate::catalog_assets::Entity,
 ) -> Result<(), CoreError> {
@@ -1795,7 +1879,7 @@ async fn require_entity_visible(
         | crate::catalog_assets::Entity::Schema { catalog, .. }
         | crate::catalog_assets::Entity::Table { catalog, .. } => catalog,
     };
-    if !catalog_inventory::visible(state, headers, catalog).await {
+    if !catalog_inventory::visible(state, principal, headers, catalog).await {
         return Err(CoreError::Unauthorized(
             "catalog entity is not available".into(),
         ));
@@ -1803,7 +1887,8 @@ async fn require_entity_visible(
     match entity {
         crate::catalog_assets::Entity::Catalog { .. } => Ok(()),
         crate::catalog_assets::Entity::Schema { namespace, .. } => {
-            let available = catalog_inventory::namespaces(state, headers, catalog).await?;
+            let available =
+                catalog_inventory::namespaces(state, principal, headers, catalog).await?;
             if available.iter().any(|entry| {
                 aster_core::catalog::namespace_segments(&entry.name, &entry.segments)
                     .is_ok_and(|segments| segments == *namespace)
@@ -1818,7 +1903,8 @@ async fn require_entity_visible(
         crate::catalog_assets::Entity::Table {
             namespace, table, ..
         } => {
-            let available = catalog_inventory::tables(state, headers, catalog, namespace).await?;
+            let available =
+                catalog_inventory::tables(state, principal, headers, catalog, namespace).await?;
             if available.iter().any(|entry| entry.table.name == *table) {
                 Ok(())
             } else {
@@ -1868,11 +1954,13 @@ async fn catalog_tree(
         let mut catalogs = Vec::new();
         for catalog in state.catalogs.list() {
             let id = catalog.id().to_string();
-            if !catalog_inventory::visible(&state, &headers, &id).await {
+            if !catalog_inventory::visible(&state, &principal, &headers, &id).await {
                 continue;
             }
             let mut schemas = Vec::new();
-            if let Ok(namespaces) = catalog_inventory::namespaces(&state, &headers, &id).await {
+            if let Ok(namespaces) =
+                catalog_inventory::namespaces(&state, &principal, &headers, &id).await
+            {
                 for namespace in namespaces {
                     let Ok(segments) = aster_core::catalog::namespace_segments(
                         &namespace.name,
@@ -1885,7 +1973,8 @@ async fn catalog_tree(
                     };
                     let mut tables = Vec::new();
                     if let Ok(entries) =
-                        catalog_inventory::tables(&state, &headers, &id, &segments).await
+                        catalog_inventory::tables(&state, &principal, &headers, &id, &segments)
+                            .await
                     {
                         for table in entries {
                             tables.push(serde_json::json!({
@@ -1915,10 +2004,11 @@ async fn catalog_tree(
         })));
     }
     if let Some(catalog) = query.catalog.as_deref() {
-        require_catalog_metadata(&state, catalog)?;
+        require_catalog_metadata(&state, &principal, catalog)?;
         if let Some(namespace) = query.namespace.as_deref() {
             let segments = web::decode_namespace(namespace)?;
-            let tables = catalog_inventory::tables(&state, &headers, catalog, &segments).await?;
+            let tables =
+                catalog_inventory::tables(&state, &principal, &headers, catalog, &segments).await?;
             return Ok(Json(serde_json::json!({
                 "catalog": catalog,
                 "namespace": namespace,
@@ -1929,7 +2019,8 @@ async fn catalog_tree(
                 })).collect::<Vec<_>>(),
             })));
         }
-        let namespaces = catalog_inventory::namespaces(&state, &headers, catalog).await?;
+        let namespaces =
+            catalog_inventory::namespaces(&state, &principal, &headers, catalog).await?;
         let mut rendered = Vec::new();
         for namespace in namespaces {
             let segments =
@@ -1948,7 +2039,7 @@ async fn catalog_tree(
     let mut catalogs = Vec::new();
     for catalog in state.catalogs.list() {
         let id = catalog.id().to_string();
-        if !catalog_inventory::visible(&state, &headers, &id).await {
+        if !catalog_inventory::visible(&state, &principal, &headers, &id).await {
             continue;
         }
         catalogs.push(serde_json::json!({
@@ -1977,13 +2068,13 @@ async fn catalog_detail(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let principal = principal(&state, &headers).await?;
     authorize(&principal, aster_core::Action::ReadNotebook)?;
-    require_catalog_metadata(&state, &query.catalog)?;
+    require_catalog_metadata(&state, &principal, &query.catalog)?;
     let entity = catalog_entity(
         query.catalog.clone(),
         query.namespace.clone(),
         query.table.clone(),
     )?;
-    require_entity_visible(&state, &headers, &entity).await?;
+    require_entity_visible(&state, &principal, &headers, &entity).await?;
     let level = catalog_level(query.namespace.as_deref(), query.table.as_deref());
 
     let catalog = state
@@ -2002,7 +2093,9 @@ async fn catalog_detail(
     });
     if let Some(segments) = namespace_segments.as_deref() {
         details["namespace"] = serde_json::json!(segments.join("."));
-        let tables = catalog_inventory::tables(&state, &headers, &query.catalog, segments).await?;
+        let tables =
+            catalog_inventory::tables(&state, &principal, &headers, &query.catalog, segments)
+                .await?;
         details["tableCount"] = serde_json::json!(tables.len());
         details["tables"] = serde_json::json!(tables
             .iter()
@@ -2039,7 +2132,11 @@ async fn catalog_detail(
             continue;
         }
         let engine_id = EngineId::new(binding.engine.clone());
-        let granted = state.grants.allowed(&principal.subject, &engine_id).await?;
+        let granted = match &state.access {
+            Some(policy) if managed_compute(policy, &principal, binding) => true,
+            Some(_) => continue,
+            None => state.grants.allowed(&principal.subject, &engine_id).await?,
+        };
         let health = match state.engines.get(&engine_id) {
             Some(engine) => engine.health().await,
             None => Health::Unavailable,
@@ -2150,6 +2247,9 @@ async fn catalog_detail(
         .filter(|event| event.subject == principal.subject)
         .filter(|event| event.catalog.as_deref() == Some(query.catalog.as_str()))
         .filter(|event| {
+            state.access.is_none() || engines.iter().any(|engine| engine["id"] == event.engine.0)
+        })
+        .filter(|event| {
             namespace_label.as_deref().is_none_or(|namespace| {
                 event.schema.as_deref().is_some_and(|schema| {
                     namespace == schema || namespace.contains(schema) || schema.contains(namespace)
@@ -2209,9 +2309,9 @@ async fn catalog_docs(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let principal = principal(&state, &headers).await?;
     authorize(&principal, aster_core::Action::ReadNotebook)?;
-    require_catalog_metadata(&state, &query.catalog)?;
+    require_catalog_metadata(&state, &principal, &query.catalog)?;
     let entity = catalog_entity(query.catalog, query.namespace, query.table)?;
-    require_entity_visible(&state, &headers, &entity).await?;
+    require_entity_visible(&state, &principal, &headers, &entity).await?;
     let store = state
         .catalog_assets
         .clone()
@@ -2246,9 +2346,9 @@ async fn save_catalog_docs(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let principal = principal(&state, &headers).await?;
     authorize(&principal, aster_core::Action::WriteNotebook)?;
-    require_catalog_metadata(&state, &body.catalog)?;
+    require_catalog_metadata(&state, &principal, &body.catalog)?;
     let entity = catalog_entity(body.catalog, body.namespace, body.table)?;
-    require_entity_visible(&state, &headers, &entity).await?;
+    require_entity_visible(&state, &principal, &headers, &entity).await?;
     let store = state
         .catalog_assets
         .clone()
@@ -2279,9 +2379,9 @@ async fn catalog_asset(
 ) -> Result<Response, ApiError> {
     let principal = principal(&state, &headers).await?;
     authorize(&principal, aster_core::Action::ReadNotebook)?;
-    require_catalog_metadata(&state, &query.catalog)?;
+    require_catalog_metadata(&state, &principal, &query.catalog)?;
     let entity = catalog_entity(query.catalog, query.namespace, query.table)?;
-    require_entity_visible(&state, &headers, &entity).await?;
+    require_entity_visible(&state, &principal, &headers, &entity).await?;
     let store = state
         .catalog_assets
         .clone()
@@ -2429,7 +2529,7 @@ async fn complete(
     }
     let Some(catalog) = catalog else {
         for entry in state.catalogs.list() {
-            if !catalog_metadata_visible(&state, &entry.id().0) {
+            if !catalog_metadata_visible(&state, &principal, &entry.id().0) {
                 continue;
             }
             let label = entry.id().0.clone();
@@ -2445,7 +2545,7 @@ async fn complete(
         return Ok(Json(candidates));
     };
 
-    if !catalog_metadata_visible(&state, catalog) {
+    if !catalog_metadata_visible(&state, &principal, catalog) {
         return Ok(Json(candidates));
     }
 
@@ -2555,6 +2655,11 @@ async fn team_member_session(
         } else {
             team_workspaces(state)?.member(team, &fresh)?;
         }
+        if state.access.is_some() {
+            // Keep the checkout constraint, but never authorize downstream operations with cached groups.
+            team_workspaces(state)?.member(team, &session)?;
+            return Ok((fresh, sid));
+        }
     }
     Ok((session, sid))
 }
@@ -2645,7 +2750,7 @@ async fn get_team_target(
         return Ok(Json(targets.get(&team, &principal).await?).into_response());
     }
     let workspaces = team_workspaces(&state)?;
-    let (principal, _) = team_session(&state, &headers).await?;
+    let (principal, _) = team_member_session(&state, &headers, &team).await?;
     workspaces.member(&team, &principal)?;
     Ok(Json(
         workspaces
@@ -2706,9 +2811,9 @@ async fn get_team_conversation(
     Path((team, id)): Path<(String, String)>,
 ) -> Result<Json<aster_core::Conversation>, ApiError> {
     let (principal, key) = team_notebook_context(&state, &headers, &team, &id).await?;
-    Ok(Json(
-        state.conversations.get(&principal.subject, &key).await?,
-    ))
+    let conversation = state.conversations.get(&principal.subject, &key).await?;
+    ai_context::check_history(&state, &headers, &principal, &conversation).await?;
+    Ok(Json(conversation))
 }
 
 async fn get_team_helper(
@@ -2717,7 +2822,7 @@ async fn get_team_helper(
     Path((team, id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (principal, key) = team_notebook_context(&state, &headers, &team, &id).await?;
-    let helper = ai::selected_helper_scoped(&state, &principal.subject, &key).await?;
+    let helper = ai::selected_helper_scoped(&state, &principal, &key).await?;
     Ok(Json(serde_json::json!({"helper": helper})))
 }
 
@@ -2734,7 +2839,7 @@ async fn put_team_helper(
     Json(request): Json<TeamHelperRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let (principal, key) = team_notebook_context(&state, &headers, &team, &id).await?;
-    ai::choose_helper_scoped(&state, &headers, &principal.subject, &key, &request.helper).await?;
+    ai::choose_helper_scoped(&state, &headers, &principal, &key, &request.helper).await?;
     Ok(Json(serde_json::json!({"helper": request.helper})))
 }
 
@@ -2946,24 +3051,30 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route(
             "/api/llm/{id}",
             axum::routing::put(ai::put_config).delete(ai::remove_config),
-        )
-        .route("/api/admin/shared-models", get(shared_models::list_admin))
-        .route(
-            "/api/admin/shared-models/rekey",
-            post(shared_models::reencrypt_admin),
-        )
-        .route(
-            "/api/admin/shared-models/{id}",
-            axum::routing::put(shared_models::put_admin).delete(shared_models::remove_admin),
-        )
-        .route(
-            "/api/admin/shared-models/{id}/grants",
-            get(shared_models::get_grants_admin).put(shared_models::replace_grants_admin),
-        )
-        .route(
-            "/api/admin/shared-models/{id}/grants/events",
-            get(shared_models::grant_events_admin),
-        )
+        );
+    let router = if state.access.is_some() {
+        router.route("/admin", get(web::admin))
+    } else {
+        router
+            .route("/api/admin/shared-models", get(shared_models::list_admin))
+            .route(
+                "/api/admin/shared-models/rekey",
+                post(shared_models::reencrypt_admin),
+            )
+            .route(
+                "/api/admin/shared-models/{id}",
+                axum::routing::put(shared_models::put_admin).delete(shared_models::remove_admin),
+            )
+            .route(
+                "/api/admin/shared-models/{id}/grants",
+                get(shared_models::get_grants_admin).put(shared_models::replace_grants_admin),
+            )
+            .route(
+                "/api/admin/shared-models/{id}/grants/events",
+                get(shared_models::grant_events_admin),
+            )
+    };
+    let router = router
         .route("/api/ai", post(ai::generate))
         .route(
             "/api/notebooks/{id}/helper",
@@ -3037,12 +3148,8 @@ pub fn app(state: Arc<AppState>) -> Router {
                 .make_span_with(telemetry::http_span)
                 .on_response(DefaultOnResponse::new().level(Level::INFO)),
         )
-        .fallback_service(rpc)
-        .with_state(state);
-    // A path-preserving gateway forwards `/aster/...` unchanged; mount the whole
-    // surface — routes and the Connect fallback — under the prefix so every path
-    // matches.
-    if base.is_empty() {
+        .fallback_service(rpc);
+    let router = if base.is_empty() {
         router
     } else {
         // `nest` matches `/aster` and `/aster/<rest>` but not the bare `/aster/`,
@@ -3055,7 +3162,13 @@ pub fn app(state: Arc<AppState>) -> Router {
         Router::new()
             .nest(&base, router)
             .route(&bare, get(move || async move { Redirect::to(&target) }))
-    }
+    };
+    let router = if state.access.is_some() {
+        router.layer(axum::middleware::from_fn(current_identity::request_scope))
+    } else {
+        router
+    };
+    router.with_state(state)
 }
 
 /// The public router with the request recorder attached. `run` and the tests
@@ -3070,6 +3183,19 @@ pub fn app_recorded(state: Arc<AppState>) -> Router {
 /// Reads configuration from the environment, builds the state and serves until
 /// SIGTERM or ctrl-c.
 pub async fn run() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-access-policy"))
+    {
+        let file = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| anyhow::anyhow!("access policy file required"))?;
+        tokio::task::spawn_blocking(move || {
+            let bytes = odcs_intake::read_regular(std::path::Path::new(&file), 1 << 20)?;
+            access::parse(&bytes, None).map(|_| ())
+        })
+        .await??;
+        println!("ACCESS_POLICY_OK");
+        return Ok(());
+    }
     let telemetry = telemetry::Telemetry::init("aster-server");
 
     let config = AppConfig::from_env()?;
@@ -3125,3 +3251,6 @@ async fn shutdown_signal() {
         _ = terminate => tracing::info!("SIGTERM, shutting down"),
     }
 }
+
+#[cfg(test)]
+mod access_tests;

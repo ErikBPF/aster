@@ -97,6 +97,65 @@ OAuth credentials in a values file, committed manifest or support receipt.
 Build-host is one named development host using the local minikube stack, not a
 runtime dependency or a deployment target for every contributor.
 
+## Terraform-managed access
+
+Mount a reviewed, immutable JSON file and set `ASTER_ACCESS_POLICY_FILE` and
+`ASTER_ACCESS_POLICY_SHA256` to its path and lowercase SHA-256 digest. The
+server loads it once at startup. An unreadable file, bad pin, invalid grant
+or missing protected binding blocks startup. Omitting both settings selects
+legacy mode. Never remove both settings to recover a managed deployment.
+Roll out a compatible revision that preserves revocations and drain older
+replicas before considering a policy change effective.
+
+Check the JSON shape offline with `aster-server --check-access-policy policy.json`.
+Startup also checks the configured inventory. For example, this policy grants
+one group sales access and chat, and a separate group read-only inspection.
+
+```json
+{
+  "version": 1,
+  "revision": "r7",
+  "groups": {
+    "00000000-0000-4000-8000-000000000001": {
+      "profile": "user",
+      "catalogs": ["sales"],
+      "compute": [{"catalog": "sales", "engine": "east"}],
+      "ai": [{"model": "summary", "action": "chat"}]
+    },
+    "00000000-0000-4000-8000-000000000002": {
+      "profile": "admin", "catalogs": [], "compute": [], "ai": []
+    }
+  },
+  "models": {
+    "summary": {
+      "model": "summary-v1",
+      "base_url": "https://ai.example.invalid/v1",
+      "token_env": "ASTER_AI_TOKEN_SUMMARY"
+    }
+  }
+}
+```
+
+Use OIDC with `ASTER_IDP_USER_UUID_CLAIM`, `ASTER_AUTHENTIK_API_ORIGIN` and a
+secret-backed `ASTER_AUTHENTIK_READ_TOKEN`. Leave `ASTER_DEV_LOGIN` unset.
+Set `ASTER_AUTHENTIK_EDITOR_GROUP_UUID` to preserve notebook editing for current
+members. Without it notebook writes are denied. The Admin tab shows the active
+revision and group rules. Admin alone grants no compute, data or AI rights.
+
+Grant complete catalog and engine pairs. Configure protected Trino with
+verified delegation or passthrough and enforce access on the backend, including
+qualified SQL against other catalogs. Verify that policy separately before rollout.
+A catalog grant permits discovery through Aster's metadata credentials, subject
+to existing contract and team restrictions.
+
+Both shared and personal helpers require an approved model and destination.
+The `chat` and `generate_sql` actions authorize distinct application operations.
+Resolve each `ASTER_AI_TOKEN_*` key through the server secret provider. Retain
+the personal keyring for encrypted user registrations. Managed mode ignores
+`ASTER_GRANTS`, disables MCP and rejects legacy shared-model registry flags.
+Sessions, notebook ownership, audit, preferences and conversations still use
+their configured stores.
+
 ## Identity and terminal client
 
 **Authentik is the ODCS catalog demo identity platform.** The older Compose

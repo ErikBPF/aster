@@ -102,9 +102,21 @@ pub(crate) fn check_dependency_limits(history: &Conversation) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn check_history(
+    state: &AppState,
+    headers: &HeaderMap,
+    principal: &aster_core::Principal,
+    conversation: &Conversation,
+) -> Result<()> {
+    tokio::time::timeout(DEADLINE, history(state, headers, principal, conversation))
+        .await
+        .map_err(|_| replay_denied())?
+}
+
 pub(crate) async fn history(
     state: &AppState,
     headers: &HeaderMap,
+    principal: &aster_core::Principal,
     history: &Conversation,
 ) -> Result<()> {
     let mut checked = BTreeSet::new();
@@ -127,7 +139,8 @@ pub(crate) async fn history(
             .ok_or_else(replay_denied)?;
         for catalog in sources {
             if catalogs.insert(catalog) {
-                crate::require_catalog_metadata(state, catalog).map_err(|_| replay_denied())?;
+                crate::require_catalog_metadata(state, principal, catalog)
+                    .map_err(|_| replay_denied())?;
             }
         }
         let Some(dependencies) = &message.contract_dependencies else {
@@ -262,7 +275,13 @@ pub(crate) async fn selected(
         }
         Err(error) => return Err(error),
     };
-    let catalogs = if reference["observation"]["status"] == "observed" {
+    // A resolved physical binding is itself catalog metadata, even after a failed observation.
+    let catalogs = if state.access.is_some() && reference["binding"]["status"] == "resolved" {
+        vec![reference["binding"]["catalog"]
+            .as_str()
+            .ok_or_else(replay_denied)?
+            .to_owned()]
+    } else if reference["observation"]["status"] == "observed" {
         vec![reference["observation"]["catalog"]
             .as_str()
             .ok_or_else(replay_denied)?

@@ -479,7 +479,9 @@ async fn send_checked(
     notebook_key: &str,
     document: &aster_core::Notebook,
 ) -> Result<Conversation> {
-    authorize(principal, Action::RunQuery)?;
+    if state.access.is_none() {
+        authorize(principal, Action::RunQuery)?;
+    }
     let resuming = !turn.tool_confirmation.is_empty() || turn.cancel_tool_turn;
     if resuming && turn.session.is_none() {
         return Err(CoreError::Invalid(
@@ -489,7 +491,7 @@ async fn send_checked(
     let config = if resuming {
         None
     } else {
-        if turn.contract_selection.is_none() {
+        if state.access.is_none() && turn.contract_selection.is_none() {
             crate::require_unscoped_metadata(state)?;
         }
         if turn.prompt.trim().is_empty() || turn.prompt.len() > 8192 || turn.context.len() > 8192 {
@@ -497,7 +499,7 @@ async fn send_checked(
                 "question is required; question and cell context are limited to 8 KiB each".into(),
             ));
         }
-        Some(crate::ai::resolve_helper(state, headers, principal, Some(turn.helper)).await?)
+        Some(crate::ai::resolve_helper(state, headers, principal, Some(turn.helper), "chat").await?)
     };
     let conversation = match turn.session {
         Some(session) if !aster_core::llm::valid_id(session) => {
@@ -552,7 +554,7 @@ async fn send_checked(
     let deadline = tokio::time::Instant::now() + crate::ai_context::DEADLINE;
     tokio::time::timeout_at(
         deadline,
-        crate::ai_context::history(state, headers, &conversation),
+        crate::ai_context::history(state, headers, principal, &conversation),
     )
     .await
     .map_err(|_| {
