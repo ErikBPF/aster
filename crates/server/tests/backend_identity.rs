@@ -111,6 +111,7 @@ impl NotebookStore for NoNotebooks {
 #[allow(clippy::type_complexity)]
 fn fixture_with_sessions(
     policy: &str,
+    configure: impl FnOnce(&mut AppState),
 ) -> (
     Router,
     Arc<AtomicUsize>,
@@ -149,7 +150,7 @@ fn fixture_with_sessions(
         .unwrap()]
     };
     let sessions = Arc::new(InMemorySessions::new(3600));
-    let state = AppState {
+    let mut state = AppState {
         catalog_assets: None,
         skills: Arc::new(aster_core::skills::InMemorySkills::default()),
         mcp: None,
@@ -195,6 +196,7 @@ fn fixture_with_sessions(
         llm: Arc::new(InMemoryLlm::new()),
         shared_models: None,
         current_identity: None,
+        access: None,
         shared_model_use_enabled: false,
         conversations: Arc::new(InMemoryConversations::default()),
         exchanges: Arc::new(InMemoryExchanges::default()),
@@ -218,6 +220,7 @@ fn fixture_with_sessions(
         dev_login: true,
         metrics: Arc::new(Metrics::new()),
     };
+    configure(&mut state);
     (
         app(Arc::new(state)),
         engine_calls,
@@ -228,15 +231,24 @@ fn fixture_with_sessions(
 }
 
 fn fixture(policy: &str) -> (Router, Arc<AtomicUsize>, Arc<AtomicUsize>) {
-    let (app, engine_calls, catalog_calls, _, _) = fixture_with_sessions(policy);
+    let (app, engine_calls, catalog_calls, _, _) = fixture_with_sessions(policy, |_| {});
     (app, engine_calls, catalog_calls)
 }
 
 async fn call(app: &Router, subject: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let mut request = Request::builder()
-        .uri(path)
+    let request = Request::builder()
         .header("x-aster-subject", subject)
         .header("x-aster-roles", "editor");
+    send(app, request, path, body).await
+}
+
+async fn send(
+    app: &Router,
+    request: axum::http::request::Builder,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = request.uri(path);
     if body.is_some() {
         request = request
             .method("POST")
@@ -387,7 +399,7 @@ async fn missing_binding_cannot_browse_privileged_catalog_metadata() {
 
 #[tokio::test]
 async fn protected_query_requires_a_live_session_before_authenticated_engine_handoff() {
-    let (app, engine_calls, _, sessions, _) = fixture_with_sessions("protected");
+    let (app, engine_calls, _, sessions, _) = fixture_with_sessions("protected", |_| {});
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -483,7 +495,7 @@ async fn protected_query_requires_a_live_session_before_authenticated_engine_han
 
 #[tokio::test]
 async fn a_verified_session_forwards_its_engine_token_to_the_protected_adapter() {
-    let (app, _, _, sessions, handoff) = fixture_with_sessions("protected");
+    let (app, _, _, sessions, handoff) = fixture_with_sessions("protected", |_| {});
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -557,4 +569,117 @@ async fn a_verified_session_forwards_its_engine_token_to_the_protected_adapter()
             .token,
         None
     );
+}
+
+#[path = "support/managed_compute.rs"]
+mod managed_compute;
+
+async fn managed_call(
+    app: &Router,
+    sid: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .header("cookie", format!("aster_session={sid}"))
+        .header("x-aster-roles", "admin");
+    send(app, request, path, body).await
+}
+
+#[tokio::test]
+async fn managed_compute_obeys_exact_pairs_and_ignores_database_grants() {
+    for binding in ["protected", "unprotected"] {
+        let (app, calls, _, sessions, _) = fixture_with_sessions(binding, |state| {
+            managed_compute::enable(state, "lake", "shared");
+            state.catalogs.register(Arc::new(CountingCatalog {
+                id: CatalogId::new("private"),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }));
+            state.config.catalog_bindings.push(CatalogBindingConfig {
+                engine: "west".into(),
+                ..state.config.catalog_bindings[0].clone()
+            });
+            let grants = InMemoryGrants::new();
+            grants.grant("alice", "west");
+            state.grants = Arc::new(grants);
+            state.engines.register(Arc::new(CountingEngine {
+                info: EngineInfo {
+                    id: EngineId::new("west"),
+                    kind: "mock".into(),
+                    endpoint: "private".into(),
+                    routing_group: None,
+                },
+                calls: Arc::new(AtomicUsize::new(0)),
+                identity: Arc::new(Mutex::new(None)),
+            }));
+        });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let session = sessions
+            .create_verified(
+                &Identity {
+                    subject: "alice".into(),
+                    roles: vec![Role::Editor],
+                    groups: vec![],
+                    user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+                },
+                None,
+                now,
+            )
+            .await
+            .unwrap();
+        for (path, rpc) in [("/api/query", false), ("/aster.v1.Aster/RunQuery", true)] {
+            let (status, _) = managed_call(
+                &app,
+                &session.sid,
+                path,
+                Some(json!({"sql":"SELECT 1","engine":"west"})),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "stale grant admitted west");
+            let (status, _) =
+                managed_call(&app, &session.sid, path, Some(json!({"sql":"SELECT 1"}))).await;
+            assert_eq!(
+                status,
+                if binding == "protected" {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                }
+            );
+            if binding == "protected" {
+                let (list, body) = if rpc {
+                    ("/aster.v1.Aster/ListEngines", Some(json!({})))
+                } else {
+                    ("/api/engines", None)
+                };
+                let (status, response) = managed_call(&app, &session.sid, list, body).await;
+                assert_eq!(status, StatusCode::OK);
+                let data = response.to_string();
+                assert!(
+                    data.contains("shared") && !data.contains("west") && !data.contains("local"),
+                    "{data}"
+                );
+            }
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            if binding == "protected" { 2 } else { 0 }
+        );
+        if binding == "protected" {
+            let (status, catalogs) = managed_call(&app, &session.sid, "/api/catalogs", None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(catalogs.as_array().unwrap().len(), 1);
+            assert_eq!(catalogs[0]["id"], "lake");
+            let (status, _) =
+                managed_call(&app, &session.sid, "/api/catalogs/private/namespaces", None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            let (status, detail) =
+                managed_call(&app, &session.sid, "/api/catalog/detail?catalog=lake", None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(!detail.to_string().contains("west"), "{detail}");
+        }
+    }
 }

@@ -1,3 +1,4 @@
+# Legacy configuration. Managed deployments follow terraform-access.feature.
 # Draft behavior contract; policy accepted by the user on 2026-09-22.
 # Unbound: planned router/fake-upstream tests plus disposable Postgres checks.
 @contract @unautomated

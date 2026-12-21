@@ -87,6 +87,7 @@ async fn fixture_configured(teams: bool, configure: impl FnOnce(&mut AppState)) 
         llm: Arc::new(InMemoryLlm::new()),
         shared_models: None,
         current_identity: None,
+        access: None,
         shared_model_use_enabled: false,
         conversations: Arc::new(InMemoryConversations::default()),
         exchanges: Arc::new(InMemoryExchanges::default()),

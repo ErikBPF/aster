@@ -632,6 +632,13 @@ impl LlmStore for PgStore {
 
 #[async_trait]
 impl Grants for PgStore {
+    async fn ready(&self) -> Result<()> {
+        sqlx::query("SELECT 1")
+            .execute(&self.pool)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    }
     async fn allowed(&self, subject: &str, engine: &EngineId) -> Result<bool> {
         let row: Option<(i32,)> =
             sqlx::query_as("SELECT 1 FROM grants WHERE subject = $1 AND engine = $2")

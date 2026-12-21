@@ -187,6 +187,7 @@ async fn fixture_with_conversations(
         llm: Arc::new(InMemoryLlm::new()),
         shared_models: Some(Arc::new(shared_models)),
         current_identity: authority,
+        access: None,
         shared_model_use_enabled: use_enabled,
         team_workspaces: None,
         durable_workspaces: None,

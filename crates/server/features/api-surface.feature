@@ -20,6 +20,12 @@ Feature: Server API surface
     Then the response status is 503
     And the liveness endpoint still answers 200
 
+  Scenario: Legacy readiness depends on readable grants
+    Given the metadata store responds but the grants table is unavailable
+    When the readiness endpoint is requested
+    Then the response status is 503
+    And the liveness endpoint still answers 200
+
   Scenario: Readiness fails when the session store is unavailable
     Given the session store is unavailable
     When the readiness endpoint is requested

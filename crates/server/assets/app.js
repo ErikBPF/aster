@@ -255,22 +255,29 @@ function updateComputeLabel() {
 const legacyEngineMode = !nb?.engine && (nb?.cells || []).some((cell) => cell.engine);
 
 function markLegacyEngine() {
-  if (!legacyEngineMode || !notebookEngine) return;
+  if (managedAccess || !legacyEngineMode || !notebookEngine) return;
   const option = new Option('legacy per-cell engines', '__legacy');
   notebookEngine.prepend(option);
   notebookEngine.value = '__legacy';
 }
 
-async function loadEngines() {
+const managedAccess = document.body.dataset.managed === 'true';
+let engineGeneration = 0;
+
+async function loadEngines(catalog = '', changed = false) {
   if (!notebookEngine) return;
-  const current = nb?.engine || notebookEngine.dataset.current || '';
+  const generation = ++engineGeneration;
+  const current = changed ? '' : nb?.engine || notebookEngine.dataset.current || '';
   fillEngines(notebookEngine, current);
   markLegacyEngine();
   notebookEngine.disabled = true;
   try {
-    const response = await fetch(u('/api/engines'), {cache: 'no-store'});
+    if (managedAccess && !catalog) return;
+    const path = '/api/engines' + (catalog ? '?catalog_context=' + encodeURIComponent(catalog) : '');
+    const response = await fetch(u(path), {cache: 'no-store'});
     if (!response.ok) throw new Error('Engine choices unavailable');
     const choices = await response.json();
+    if (generation !== engineGeneration) return;
     fillEngines(notebookEngine, current, new Map(choices.map((entry) => [entry.id, entry])));
     markLegacyEngine();
     for (const option of notebookEngine.options) {
@@ -280,25 +287,50 @@ async function loadEngines() {
     delete notebookEngine.dataset.workspaceDisabled;
     applyDurableAuthority();
   } catch (error) {
-    status(error.message);
+    if (generation === engineGeneration) status(error.message);
   } finally { updateComputeLabel(); }
 }
 
 function notebookEngineId() {
   if (!notebookEngine || notebookEngine.value === '__legacy') return null;
-  return notebookEngine.value || null;
+  return savedChoice(notebookEngine);
 }
 
 notebookEngine?.addEventListener('change', () => { setDirty(true); updateComputeLabel(); });
+
+// Retain the private value on save without making revoked choices selectable.
+function unavailableChoice(select, saved) {
+  const placeholder = select.options[0];
+  placeholder.disabled = true;
+  placeholder.textContent = 'Unavailable — choose again';
+  placeholder.savedValue = saved;
+  select.selectedIndex = 0;
+}
+
+function restoreContextChoice(select, current, pending = false) {
+  if (!current) return;
+  if (![...select.options].some(option => option.value === current)) {
+    if (managedAccess) return unavailableChoice(select, current);
+    const missing = new Option(pending ? current : current + ' (unavailable)', current);
+    missing.disabled = !pending;
+    select.add(missing);
+  }
+  select.value = current;
+}
+
+function savedChoice(select) {
+  return select.value || select.selectedOptions[0]?.savedValue || null;
+}
 
 function fillEngines(select, current, engineInfo = new Map()) {
   select.replaceChildren();
   const fallback = document.createElement('option');
   fallback.value = '';
-  fallback.textContent = 'Default (unresolved)';
+  fallback.textContent = managedAccess ? 'Select compute' : 'Default (unresolved)';
+  fallback.disabled = managedAccess;
   select.appendChild(fallback);
   const ids = [...engineInfo.keys()];
-  if (current && !ids.includes(current)) ids.unshift(current);
+  if (!managedAccess && current && !ids.includes(current)) ids.unshift(current);
   for (const id of ids) {
     const engine = engineInfo.get(id);
     const option = document.createElement('option');
@@ -307,7 +339,8 @@ function fillEngines(select, current, engineInfo = new Map()) {
     if (engine && engine.health !== 'healthy') option.classList.add('warn');
     select.appendChild(option);
   }
-  select.value = current;
+  if (managedAccess && current && !engineInfo.has(current)) unavailableChoice(select, current);
+  else select.value = current;
 }
 
 function wireNotebookPopover(button, popup) {
@@ -438,8 +471,8 @@ async function initNotebookContext() {
   catalog.add(new Option('Select a catalog', ''));
   schema.add(new Option('Select a schema', ''));
   // Keep saved context serializable while discovery is pending or unavailable.
-  if (saved.catalog_context) catalog.add(new Option(saved.catalog_context, saved.catalog_context, false, true));
-  if (saved.schema) schema.add(new Option(saved.schema, saved.schema, false, true));
+  restoreContextChoice(catalog, saved.catalog_context, true);
+  restoreContextChoice(schema, saved.schema, true);
   catalog.disabled = schema.disabled = true;
   schema.addEventListener('change', () => { legacyContextMixed = false; setDirty(true); updateDataLabel(root); });
   catalog.addEventListener('change', () => {
@@ -456,17 +489,12 @@ async function initNotebookContext() {
     catalog.replaceChildren(new Option('Select a catalog', ''));
     for (const entry of catalogs) catalog.add(new Option(entry.id, entry.id));
     const current = saved.catalog_context || (!nb.context && !legacyContextMixed && catalogs.length === 1 ? catalogs[0].id : '');
-    if (current && !catalogs.some((entry) => entry.id === current)) {
-      const missing = new Option(current + ' (unavailable)', current);
-      missing.disabled = true;
-      catalog.add(missing);
-    }
-    catalog.value = current;
+    restoreContextChoice(catalog, current);
     catalog.disabled = catalogs.length === 0;
     delete catalog.dataset.workspaceDisabled;
     applyDurableAuthority();
     feedback.textContent = catalogs.length ? '' : 'No catalogs available.';
-    if (catalogs.length) await loadNotebookContext(root, saved.schema || '');
+    if (catalogs.length && !catalog.options[0].disabled) await loadNotebookContext(root, saved.schema || '');
   } catch (error) {
     feedback.textContent = error.message;
     status(error.message);
@@ -482,10 +510,10 @@ async function loadNotebookContext(root, currentSchema, changed = false) {
   const catalog = root.querySelector('.catalog-context');
   const schema = root.querySelector('.query-schema');
   if (!catalog || !schema) return;
+  if (managedAccess) loadEngines(catalog.value, changed);
   schema.disabled = true;
   schema.replaceChildren(new Option('Select a schema', ''));
-  if (currentSchema) schema.add(new Option(currentSchema, currentSchema));
-  schema.value = currentSchema;
+  restoreContextChoice(schema, currentSchema, true);
   const feedback = root.querySelector('.data-status');
   const cleared = changed ? 'Schema cleared after catalog change. ' : '';
   feedback.textContent = cleared + (catalog.value ? 'Loading schemas…' : 'Select a catalog to browse schemas.');
@@ -498,12 +526,7 @@ async function loadNotebookContext(root, currentSchema, changed = false) {
     if (contextGeneration.get(root) !== generation) return;
     schema.replaceChildren(new Option('Select a schema', ''));
     for (const entry of schemas) schema.add(new Option(entry.name, entry.name));
-    if (currentSchema && !schemas.some((entry) => entry.name === currentSchema)) {
-      const missing = new Option(currentSchema + ' (unavailable)', currentSchema);
-      missing.disabled = true;
-      schema.add(missing);
-    }
-    schema.value = currentSchema;
+    restoreContextChoice(schema, currentSchema);
     schema.disabled = schemas.length === 0;
     delete schema.dataset.workspaceDisabled;
     applyDurableAuthority();
@@ -638,8 +661,8 @@ function autosizeAll() {
 
 function notebookContextFromDom() {
   if (legacyContextMixed) return null;
-  return {catalog_context: notebookData.querySelector('.catalog-context').value || null,
-    schema: notebookData.querySelector('.query-schema').value || null};
+  return {catalog_context: savedChoice(notebookData.querySelector('.catalog-context')),
+    schema: savedChoice(notebookData.querySelector('.query-schema'))};
 }
 
 function cellsFromDom() {
@@ -1055,6 +1078,10 @@ async function run(btn) {
     status('markdown cells do not execute queries');
     return;
   }
+  if (managedAccess && (notebookEngine.disabled || !notebookEngine.value)) {
+    renderError(cell.querySelector('.out'), 'Select an available compute target before running.');
+    return;
+  }
   if (legacyContextMixed) {
     renderError(cell.querySelector('.out'), 'Select a notebook data context before running.');
     return;
@@ -1257,7 +1284,7 @@ async function loadHelpers() {
   helperSelect.replaceChildren(new Option('Loading AI models…', ''));
   try {
     const url = notebookPath() + '/helper';
-    const [list, choice] = await Promise.all([fetch(u('/api/llm')), fetch(url, { headers: workspaceHeader() })]);
+    const [list, choice] = await Promise.all([fetch(u(managedAccess ? '/api/llm?action=chat' : '/api/llm')), fetch(url, { headers: workspaceHeader() })]);
     if (!list.ok || !choice.ok) throw new Error('AI model selection unavailable');
     helpers = await list.json();
     const preference = await choice.json();

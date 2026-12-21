@@ -1,5 +1,9 @@
 # AI assistance
 
+With [Terraform-managed access](deploy.md#terraform-managed-access), shared
+models and all helper permissions come from the mounted policy. The writable
+registry and its administration procedures below apply only to legacy mode.
+
 **S8 inventory boundary:** with a compiled bundle configured, unselected notebook
 assistance omits physical metadata rather than bypassing schema-owner/object
 admission. Select an admitted contract for metadata context. Old history carrying

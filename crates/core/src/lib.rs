@@ -2,6 +2,7 @@
 //! session and handshake state ports, and the registries that wire plugins
 //! together. No UI, HTTP, or database dependencies live here.
 
+pub mod access;
 pub mod audit;
 pub mod auth;
 pub mod catalog;
@@ -21,6 +22,7 @@ pub mod semantic;
 pub mod shared_models;
 pub mod state;
 
+pub use access::{AccessModel, AccessPolicy};
 pub use audit::{AuditEvent, AuditSink, InMemoryAudit};
 pub use auth::{authorize, Action, Principal, Role, SharedModelGrant};
 pub use catalog::{

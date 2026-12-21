@@ -525,10 +525,15 @@ impl api::Aster for AsterApi {
         ctx: RequestContext,
         request: ServiceRequest<'_, api::RunWorkspaceCellRequest>,
     ) -> ServiceResult<api::QueryResult> {
-        let (_, _, engine_token) = crate::principal_with_session(&self.state, ctx.headers())
-            .await
-            .map_err(|_| ConnectError::unauthenticated("sign in required"))?;
-        let principal = workspace_caller(&self.state, &ctx, aster_core::Action::RunQuery).await?;
+        let (session_principal, _, engine_token) =
+            crate::principal_with_session(&self.state, ctx.headers())
+                .await
+                .map_err(|_| ConnectError::unauthenticated("sign in required"))?;
+        let principal = if self.state.access.is_some() {
+            session_principal
+        } else {
+            workspace_caller(&self.state, &ctx, aster_core::Action::RunQuery).await?
+        };
         let request = request.to_owned_message();
         let draft = self
             .workspaces()?
@@ -1276,6 +1281,15 @@ impl api::Aster for AsterApi {
         let current = crate::personal_models::current(&self.state, ctx.headers())
             .await
             .map_err(connect_error)?;
+        if self.state.access.is_some() {
+            return Ok(api::PersonalModelPolicyResponse {
+                can_register: crate::personal_models::allowed(&self.state, &current)
+                    .await
+                    .map_err(connect_error)?,
+                ..Default::default()
+            }
+            .into());
+        }
         let policy = self
             .state
             .personal_model_policy
@@ -1463,7 +1477,12 @@ impl api::Aster for AsterApi {
                 "cell conversations are not available in team workspaces",
             ));
         }
-        let conversation = if let Some((principal, key, _)) = context {
+        let principal = if let Some((principal, _, _)) = &context {
+            principal.clone()
+        } else {
+            caller(&self.state, &ctx).await?
+        };
+        let conversation = if let Some((_, key, _)) = context {
             match request.session.as_deref() {
                 Some(session) => self
                     .state
@@ -1479,7 +1498,6 @@ impl api::Aster for AsterApi {
                     .map_err(connect_error)?,
             }
         } else {
-            let principal = caller(&self.state, &ctx).await?;
             crate::conversations::get(
                 &self.state,
                 &principal,
@@ -1490,17 +1508,9 @@ impl api::Aster for AsterApi {
             .await
             .map_err(connect_error)?
         };
-        tokio::time::timeout(
-            crate::ai_context::DEADLINE,
-            crate::ai_context::history(&self.state, ctx.headers(), &conversation),
-        )
-        .await
-        .map_err(|_| {
-            ConnectError::permission_denied(
-                "conversation context unavailable; start a fresh conversation",
-            )
-        })?
-        .map_err(connect_error)?;
+        crate::ai_context::check_history(&self.state, ctx.headers(), &principal, &conversation)
+            .await
+            .map_err(connect_error)?;
         Ok(to_conversation(conversation).into())
     }
 
@@ -1780,11 +1790,11 @@ impl api::Aster for AsterApi {
         )
         .await?
         {
-            crate::ai::selected_helper_scoped(&self.state, &principal.subject, &key).await
+            crate::ai::selected_helper_scoped(&self.state, &principal, &key).await
         } else {
             let principal = caller(&self.state, &ctx).await?;
             authorize(&principal, aster_core::Action::ReadNotebook).map_err(connect_error)?;
-            crate::ai::selected_helper(&self.state, &principal.subject, &notebook).await
+            crate::ai::selected_helper(&self.state, &principal, &notebook).await
         }
         .map_err(connect_error)?;
         Ok(api::NotebookHelper {
@@ -1813,7 +1823,7 @@ impl api::Aster for AsterApi {
             crate::ai::choose_helper_scoped(
                 &self.state,
                 ctx.headers(),
-                &principal.subject,
+                &principal,
                 &key,
                 &requested.helper,
             )
@@ -1825,7 +1835,7 @@ impl api::Aster for AsterApi {
             crate::ai::choose_helper(
                 &self.state,
                 ctx.headers(),
-                &principal.subject,
+                &principal,
                 &requested.notebook,
                 &requested.helper,
             )
@@ -1860,8 +1870,17 @@ impl api::Aster for AsterApi {
             engines.push(api::Engine {
                 id: info.id.0,
                 kind: info.kind,
-                endpoint: info.endpoint,
-                routing_group: info.routing_group.unwrap_or_default(),
+                endpoint: if self.state.access.is_some() {
+                    String::new()
+                } else {
+                    info.endpoint
+                },
+                routing_group: if self.state.access.is_some() {
+                    None
+                } else {
+                    info.routing_group
+                }
+                .unwrap_or_default(),
                 health: engine.health().await.as_str().to_string(),
                 ..Default::default()
             });
@@ -1882,7 +1901,13 @@ impl api::Aster for AsterApi {
         authorize(&principal, aster_core::Action::ReadNotebook).map_err(connect_error)?;
         let mut catalogs = Vec::new();
         for catalog in self.state.catalogs.list() {
-            if !crate::catalog_inventory::visible(&self.state, ctx.headers(), &catalog.id().0).await
+            if !crate::catalog_inventory::visible(
+                &self.state,
+                &principal,
+                ctx.headers(),
+                &catalog.id().0,
+            )
+            .await
             {
                 continue;
             }
@@ -1908,9 +1933,11 @@ impl api::Aster for AsterApi {
         let caller = caller(&self.state, &ctx).await?;
         authorize(&caller, aster_core::Action::ReadNotebook).map_err(connect_error)?;
         let requested = request.to_owned_message();
-        crate::require_catalog_metadata(&self.state, &requested.catalog).map_err(connect_error)?;
+        crate::require_catalog_metadata(&self.state, &caller, &requested.catalog)
+            .map_err(connect_error)?;
         let tables = crate::catalog_inventory::tables(
             &self.state,
+            &caller,
             ctx.headers(),
             &requested.catalog,
             &aster_core::catalog::namespace_segments(
@@ -2287,7 +2314,8 @@ impl api::Aster for AsterApi {
         authorize(&caller, aster_core::Action::ReadNotebook).map_err(connect_error)?;
         let requested = request.to_owned_message();
 
-        crate::require_catalog_metadata(&self.state, &requested.catalog).map_err(connect_error)?;
+        crate::require_catalog_metadata(&self.state, &caller, &requested.catalog)
+            .map_err(connect_error)?;
 
         let catalog = self
             .state
@@ -2311,6 +2339,7 @@ impl api::Aster for AsterApi {
         if self.state.compiled_contracts.is_some()
             && !crate::catalog_inventory::tables(
                 &self.state,
+                &caller,
                 ctx.headers(),
                 &requested.catalog,
                 &table.namespace_segments,

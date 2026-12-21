@@ -49,13 +49,77 @@ impl LlmSummary {
     }
 }
 
+pub(crate) fn selectable(
+    policy: &aster_core::AccessPolicy,
+    principal: &Principal,
+    id: &str,
+    action: Option<&str>,
+) -> bool {
+    match action {
+        Some(action) => policy.ai(principal, id, action),
+        None => policy.ai(principal, id, "chat") || policy.ai(principal, id, "generate_sql"),
+    }
+}
+
+// Personal aliases grant no authority. Match the actual model and endpoint on every use.
+fn permitted(
+    policy: &aster_core::AccessPolicy,
+    principal: &Principal,
+    config: &LlmConfig,
+    action: Option<&str>,
+) -> bool {
+    policy.models.iter().any(|(id, model)| {
+        model.model == config.model
+            && chat_endpoint(&model.base_url) == chat_endpoint(&config.base_url)
+            && selectable(policy, principal, id, action)
+    })
+}
+
+fn denied() -> CoreError {
+    CoreError::Unauthorized("helper unavailable".into())
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ModelFilter {
+    action: Option<String>,
+}
+
 pub(crate) async fn list_configs(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    axum::extract::Query(filter): axum::extract::Query<ModelFilter>,
 ) -> Result<Json<Vec<LlmSummary>>, ApiError> {
     let principal = principal(&state, &headers).await?;
-    let configs = state.llm.list(&principal.subject).await?;
-    let mut summaries: Vec<_> = configs.into_iter().map(LlmSummary::of).collect();
+    let action = filter.action.as_deref();
+    let configs = if state.access.is_some() && !state.personal_models_enabled {
+        Vec::new()
+    } else {
+        state.llm.list(&principal.subject).await?
+    };
+    let mut summaries: Vec<_> = configs
+        .into_iter()
+        .filter(|config| {
+            state
+                .access
+                .as_ref()
+                .is_none_or(|policy| permitted(policy, &principal, config, action))
+        })
+        .map(LlmSummary::of)
+        .collect();
+    if let Some(policy) = &state.access {
+        for (id, model) in &policy.models {
+            if selectable(policy, &principal, id, action) {
+                summaries.push(LlmSummary {
+                    reference: format!("shared/{id}"),
+                    id: id.clone(),
+                    model: model.model.clone(),
+                    base_url: None,
+                    scope: "shared",
+                });
+            }
+        }
+        return Ok(Json(summaries));
+    }
     if state.shared_model_use_enabled {
         if let Some(shared_models) = state.shared_models.as_ref() {
             // A stale or unavailable authority may never reveal a shared model.
@@ -173,7 +237,7 @@ pub(crate) async fn get_notebook_helper(
     authorize(&principal, Action::ReadNotebook)?;
     state.admit_notebook(&notebook, &principal.subject).await?;
     Ok(Json(HelperChoiceOutput {
-        helper: selected_helper(&state, &principal.subject, &notebook).await?,
+        helper: selected_helper(&state, &principal, &notebook).await?,
     }))
 }
 
@@ -186,26 +250,45 @@ pub(crate) async fn put_notebook_helper(
     let principal = principal(&state, &headers).await?;
     authorize(&principal, Action::ReadNotebook)?;
     state.admit_notebook(&notebook, &principal.subject).await?;
-    choose_helper(
-        &state,
-        &headers,
-        &principal.subject,
-        &notebook,
-        &body.helper,
-    )
-    .await?;
+    choose_helper(&state, &headers, &principal, &notebook, &body.helper).await?;
     Ok(Json(HelperChoiceOutput {
         helper: Some(body.helper),
     }))
 }
 
+async fn available(
+    state: &AppState,
+    policy: &aster_core::AccessPolicy,
+    principal: &Principal,
+    helper: &str,
+) -> Result<bool, CoreError> {
+    if let Some(id) = helper.strip_prefix("shared/") {
+        return Ok(selectable(policy, principal, id, Some("chat")));
+    }
+    if !state.personal_models_enabled {
+        return Ok(false);
+    }
+    Ok(state
+        .llm
+        .get(
+            &principal.subject,
+            helper.strip_prefix("personal/").unwrap_or(helper),
+        )
+        .await?
+        .is_some_and(|c| permitted(policy, principal, &c, Some("chat"))))
+}
+
 pub(crate) async fn selected_helper(
     state: &AppState,
-    subject: &str,
+    caller: &Principal,
     notebook: &str,
 ) -> Result<Option<String>, CoreError> {
+    let subject = caller.subject.as_str();
     if !aster_core::llm::valid_id(notebook) {
         return Err(CoreError::Invalid("invalid notebook id".into()));
+    }
+    if state.access.is_some() {
+        return selected_helper_scoped(state, caller, notebook).await;
     }
     if let Some(helper) = state.user_state.get_helper(subject, notebook).await? {
         return Ok(Some(helper));
@@ -231,32 +314,40 @@ pub(crate) async fn selected_helper(
 /// A team workspace has no legacy unqualified helper migration path.
 pub(crate) async fn selected_helper_scoped(
     state: &AppState,
-    subject: &str,
+    caller: &Principal,
     notebook_key: &str,
 ) -> Result<Option<String>, CoreError> {
+    let subject = caller.subject.as_str();
     if !aster_core::llm::valid_id(notebook_key) {
         return Err(CoreError::Invalid("invalid notebook context".into()));
     }
-    state.user_state.get_helper(subject, notebook_key).await
+    let choice = state.user_state.get_helper(subject, notebook_key).await?;
+    if let (Some(policy), Some(helper)) = (&state.access, &choice) {
+        if !available(state, policy, caller, helper).await? {
+            return Ok(None);
+        }
+    }
+    Ok(choice)
 }
 
 pub(crate) async fn choose_helper(
     state: &AppState,
     headers: &HeaderMap,
-    subject: &str,
+    caller: &Principal,
     notebook: &str,
     helper: &str,
 ) -> Result<(), CoreError> {
-    choose_helper_scoped(state, headers, subject, notebook, helper).await
+    choose_helper_scoped(state, headers, caller, notebook, helper).await
 }
 
 pub(crate) async fn choose_helper_scoped(
     state: &AppState,
     headers: &HeaderMap,
-    subject: &str,
+    caller: &Principal,
     notebook_key: &str,
     helper: &str,
 ) -> Result<(), CoreError> {
+    let subject = caller.subject.as_str();
     if !aster_core::llm::valid_id(notebook_key) {
         return Err(CoreError::Invalid("invalid notebook or helper id".into()));
     }
@@ -270,7 +361,11 @@ pub(crate) async fn choose_helper_scoped(
     if !aster_core::llm::valid_id(id) {
         return Err(CoreError::Invalid("invalid notebook or helper id".into()));
     }
-    if scope == "shared" {
+    if let Some(policy) = &state.access {
+        if !available(state, policy, caller, helper).await? {
+            return Err(denied());
+        }
+    } else if scope == "shared" {
         if !state.shared_model_use_enabled {
             return Err(CoreError::Unauthorized("shared helper unavailable".into()));
         }
@@ -315,17 +410,26 @@ pub(crate) async fn register_personal(
     api_key: String,
 ) -> Result<LlmConfig, CoreError> {
     let principal = crate::personal_models::require(state, headers).await?;
-    authorize(&principal, Action::WriteNotebook)?;
     validated_endpoint(&base_url).map_err(|error| error.0)?;
-    crate::personal_models::destination(state, &base_url)?;
+    if state.access.is_none() {
+        authorize(&principal, Action::WriteNotebook)?;
+        crate::personal_models::destination(state, &base_url)?;
+    }
     let config = LlmConfig {
-        subject: principal.subject,
+        subject: principal.subject.clone(),
         id,
         base_url,
         model,
         api_key,
     };
     config.validate()?;
+    if state
+        .access
+        .as_ref()
+        .is_some_and(|policy| !permitted(policy, &principal, &config, None))
+    {
+        return Err(denied());
+    }
     state.llm.put(config.clone()).await?;
     Ok(config)
 }
@@ -369,6 +473,10 @@ pub(crate) async fn grounding(
     principal: &Principal,
     text: &str,
 ) -> Result<(String, Vec<String>), CoreError> {
+    if state.access.is_some() {
+        // Unscoped grounding cannot establish per-object access. Require explicit selection.
+        return Ok((String::new(), vec![]));
+    }
     authorize(principal, Action::RunQuery)?;
     crate::require_unscoped_metadata(state)?;
     if state.compiled_contracts.is_some() {
@@ -379,15 +487,17 @@ pub(crate) async fn grounding(
             vec![],
         ));
     }
-    let (reference, catalogs) =
-        tokio::time::timeout(crate::ai_context::DEADLINE, bounded_grounding(state, text))
-            .await
-            .unwrap_or_else(|_| {
-                (
-                    "Optional catalog observations omitted: discovery deadline.".into(),
-                    vec![],
-                )
-            });
+    let (reference, catalogs) = tokio::time::timeout(
+        crate::ai_context::DEADLINE,
+        bounded_grounding(state, principal, text),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        (
+            "Optional catalog observations omitted: discovery deadline.".into(),
+            vec![],
+        )
+    });
     if crate::ai_context::serialize(&reference, GROUNDING_LIMIT - 128).is_err() {
         return Ok((
             "Optional catalog observations omitted: reference budget.".into(),
@@ -397,7 +507,11 @@ pub(crate) async fn grounding(
     Ok((reference, catalogs))
 }
 
-async fn bounded_grounding(state: &AppState, text: &str) -> (String, Vec<String>) {
+async fn bounded_grounding(
+    state: &AppState,
+    principal: &Principal,
+    text: &str,
+) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut sources = Vec::new();
     let text = text.to_lowercase();
@@ -405,7 +519,7 @@ async fn bounded_grounding(state: &AppState, text: &str) -> (String, Vec<String>
     catalogs.sort_by(|a, b| a.id().0.cmp(&b.id().0));
     let mut reads = 0;
     for catalog in catalogs.into_iter().take(32) {
-        if crate::require_catalog_metadata(state, &catalog.id().0).is_err() {
+        if crate::require_catalog_metadata(state, principal, &catalog.id().0).is_err() {
             continue;
         }
         if catalog.id().0.len() > 4096
@@ -488,8 +602,10 @@ pub(crate) async fn generate(
     Json(body): Json<AiBody>,
 ) -> Result<Json<Completion>, ApiError> {
     let principal = principal(&state, &headers).await?;
-    authorize(&principal, Action::RunQuery)?;
-    if body.contract_selection.is_none() {
+    if state.access.is_none() {
+        authorize(&principal, Action::RunQuery)?;
+    }
+    if state.access.is_none() && body.contract_selection.is_none() {
         crate::require_unscoped_metadata(&state)?;
     }
 
@@ -503,7 +619,14 @@ pub(crate) async fn generate(
         .into());
     }
 
-    let config = resolve_helper(&state, &headers, &principal, body.helper.as_deref()).await?;
+    let config = resolve_helper(
+        &state,
+        &headers,
+        &principal,
+        body.helper.as_deref(),
+        "generate_sql",
+    )
+    .await?;
 
     let mut prompt = body.prompt;
     if let Some(sql) = body.sql.filter(|sql| !sql.trim().is_empty()) {
@@ -611,10 +734,27 @@ pub(crate) async fn resolve_helper(
     headers: &HeaderMap,
     principal: &Principal,
     wanted: Option<&str>,
+    action: &str,
 ) -> Result<LlmConfig, CoreError> {
     if let Some(shared_id) = wanted.and_then(|reference| reference.strip_prefix("shared/")) {
         if !aster_core::llm::valid_id(shared_id) {
             return Err(CoreError::Invalid("invalid helper name".into()));
+        }
+        if let Some(policy) = &state.access {
+            let model = policy
+                .models
+                .get(shared_id)
+                .filter(|_| policy.ai(principal, shared_id, action))
+                .ok_or_else(denied)?;
+            return Ok(LlmConfig {
+                subject: principal.subject.clone(),
+                id: shared_id.into(),
+                model: model.model.clone(),
+                base_url: model.base_url.clone(),
+                api_key: aster_core::require(state.secrets.as_ref(), &model.token_env)
+                    .await
+                    .map_err(|_| denied())?,
+            });
         }
         if !state.shared_model_use_enabled {
             return Err(CoreError::Unauthorized("shared helper unavailable".into()));
@@ -629,28 +769,44 @@ pub(crate) async fn resolve_helper(
             .ok_or_else(|| CoreError::Unauthorized("shared helper unavailable".into()))?;
         return registry.authorized_config(shared_id, &current).await;
     }
-    let current = crate::personal_models::require(state, headers).await?;
-    authorize(&current, Action::RunQuery)?;
+    if state.access.is_none() {
+        let current = crate::personal_models::require(state, headers).await?;
+        authorize(&current, Action::RunQuery)?;
+    } else if !state.personal_models_enabled {
+        return Err(denied());
+    }
+    let allowed = |config: &LlmConfig| {
+        state
+            .access
+            .as_ref()
+            .is_none_or(|policy| permitted(policy, principal, config, Some(action)))
+    };
     let config = if let Some(id) = wanted {
         let id = id.strip_prefix("personal/").unwrap_or(id);
         if !aster_core::llm::valid_id(id) {
             return Err(CoreError::Invalid("invalid helper name".into()));
         }
-        state
-            .llm
-            .get(&principal.subject, id)
-            .await?
-            .ok_or_else(|| CoreError::NotFound("selected helper is not registered".into()))?
+        state.llm.get(&principal.subject, id).await?.filter(allowed)
     } else {
         state
             .llm
             .list(&principal.subject)
             .await?
             .into_iter()
-            .next()
-            .ok_or_else(|| CoreError::NotFound("no llm endpoint registered".into()))?
-    };
-    crate::personal_models::destination(state, &config.base_url)?;
+            .find(allowed)
+    }
+    .ok_or_else(|| {
+        if state.access.is_some() {
+            denied()
+        } else if wanted.is_some() {
+            CoreError::NotFound("selected helper is not registered".into())
+        } else {
+            CoreError::NotFound("no llm endpoint registered".into())
+        }
+    })?;
+    if state.access.is_none() {
+        crate::personal_models::destination(state, &config.base_url)?;
+    }
     Ok(config)
 }
 
