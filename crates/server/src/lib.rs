@@ -1967,10 +1967,14 @@ fn names_table(sql: &str, table: &str) -> bool {
 
 /// Bound on the recursive `all=true` catalog tree. The response feeds the
 /// browser search index, so it must stay finite: at most
-/// `ALL_TREE_MAX_NAMESPACES` namespaces per catalog, expanding at most
-/// `ALL_TREE_MAX_DEPTH` levels below the root. The namespace ceiling matches
-/// the descriptor ceiling used for one namespace elsewhere, so a flat catalog
-/// the adapter can enumerate stays unchanged.
+/// `ALL_TREE_MAX_NAMESPACES` namespaces per catalog, and `ALL_TREE_MAX_DEPTH`
+/// levels of child expansion below the top level. The top level is listed,
+/// then each expansion lists the next level, so nine namespace levels are
+/// listed in total (the top level plus eight expansions) and a table at the
+/// ninth is still indexed. The namespace ceiling matches the descriptor ceiling
+/// used for one namespace elsewhere, so a flat catalog the adapter can
+/// enumerate stays unchanged. `docs/catalogs-and-compute.md` states the same
+/// depth bound; keep the two sentences identical.
 const ALL_TREE_MAX_DEPTH: usize = 8;
 const ALL_TREE_MAX_NAMESPACES: usize = 4096;
 
@@ -2026,7 +2030,7 @@ async fn catalog_tree_all(
                 "token": token,
                 "tables": tables,
             }));
-            if depth + 1 < ALL_TREE_MAX_DEPTH {
+            if depth < ALL_TREE_MAX_DEPTH {
                 queue.push_back((segments, depth + 1));
             }
         }

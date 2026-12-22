@@ -56,11 +56,12 @@ Feature: Navigable catalog workspace
 
   Scenario: The recursive index stops at the documented depth
     # The all=true tree feeds the browser search index, so it documents a depth
-    # limit. Level eight is listed and its children are never requested.
-    Given subject "alice" has a catalog "polaris-deep" nested 10 levels deep
+    # boundary: the top level plus eight expansions. Level nine is listed and
+    # its children are never requested.
+    Given subject "alice" has a catalog "polaris-deep" nested 12 levels deep
     When Alice opens the catalog search index
-    Then the search index includes namespace "n1.n2.n3.n4.n5.n6.n7.n8"
-    And no child namespace listing was requested for level 8
+    Then the search index includes namespace "n1.n2.n3.n4.n5.n6.n7.n8.n9"
+    And no child namespace listing was requested for level 9
 
   Scenario: A table detail shows metadata and effective permissions
     When Alice selects catalog "polaris-local" schema "default" table "orders"
