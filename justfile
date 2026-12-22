@@ -101,6 +101,14 @@ protected-catalog-chart-check:
     set -euo pipefail
     bash tests/protected-catalog-chart.sh
 
+# Binding for features/docker-image.feature; Dockerfile wiring only, so it needs
+# no container engine. The layer-reuse evidence needs one and lives with the
+# change that introduced the split.
+docker-image-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bash tests/docker-image.sh
+
 # Binding for crates/server/features/db-schema-search-path.feature; disposable Postgres.
 db-search-path-check:
     #!/usr/bin/env bash
@@ -114,8 +122,8 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-sim-mode-check protected-catalog-chart-check chart-lint
-    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + chart)"
+ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-sim-mode-check protected-catalog-chart-check docker-image-check chart-lint
+    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + docker image + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
 release-check: ci chart-package
