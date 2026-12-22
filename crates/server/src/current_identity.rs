@@ -645,7 +645,11 @@ mod tests {
             .route(
                 "/api/v3/core/groups/{id}/",
                 get(|| async {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    // Far slower than the budget below: the two outcomes this test
+                    // separates -- "the budget cut the traversal short" and "the
+                    // traversal waited for the backend" -- are now a second apart
+                    // instead of tens of milliseconds.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                     Json(json!({"pk":CHILD,"parents":[]}))
                 }),
             );
@@ -662,7 +666,14 @@ mod tests {
         };
         let started = std::time::Instant::now();
         assert!(provider.current(USER).await.is_err());
-        assert!(started.elapsed() < Duration::from_millis(80));
+        // The budget is 20 ms and this bound is 250 ms, so a shared runner can
+        // stall for an order of magnitude longer than the budget before the
+        // assertion is unfair, while an implementation that ignored the budget
+        // would wait a full second and fail by a factor of four. The 80 ms bound
+        // this test first carried, against a 100 ms backend, left the two
+        // outcomes one scheduling hiccup apart and failed on a loaded runner
+        // with the code behaving correctly.
+        assert!(started.elapsed() < Duration::from_millis(250));
         server.abort();
     }
 
