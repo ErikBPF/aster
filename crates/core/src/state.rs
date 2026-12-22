@@ -29,6 +29,11 @@ pub struct SessionRecord {
     /// Stable signed user UUID. Old sessions have none and cannot use shared models.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_uuid: Option<String>,
+    /// Display-only pretty name from the configured verified claim. It is never
+    /// an authorization, ownership, grant or audit key: `subject` is that key.
+    /// Old and development sessions have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     /// Set only after a verified identity-provider callback. Legacy and
     /// development sessions default to false, even if they carry old claims.
     #[serde(default)]
@@ -58,6 +63,7 @@ impl SessionRecord {
             roles,
             groups,
             user_uuid: None,
+            display_name: None,
             verified: false,
             engine_token: None,
             created_at: now,
@@ -187,6 +193,7 @@ impl SessionRegistry for InMemorySessions {
             roles,
             groups,
             user_uuid: None,
+            display_name: None,
             verified: false,
             engine_token: None,
             created_at: now,
@@ -215,6 +222,7 @@ impl SessionRegistry for InMemorySessions {
             user_agent,
         );
         record.user_uuid = identity.user_uuid.clone();
+        record.display_name = identity.display_name.clone();
         record.verified = true;
         self.sessions
             .lock()
@@ -499,6 +507,7 @@ mod tests {
                     roles: vec![Role::Admin],
                     groups: vec![],
                     user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+                    display_name: None,
                 },
                 None,
                 1000,

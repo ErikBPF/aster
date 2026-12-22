@@ -676,6 +676,7 @@ pub async fn workspace_index() {
         roles: vec![Role::Editor],
         groups: groups.clone(),
         user_uuid: Some(user_uuid.into()),
+        display_name: None,
     };
     let authority = Arc::new(WorkspaceAuthority(Mutex::new(CurrentIdentity {
         user_uuid: user_uuid.into(),
@@ -699,6 +700,7 @@ pub async fn workspace_index() {
         roles: vec![Role::Editor],
         groups,
         user_uuid: Some(user_uuid.into()),
+        display_name: None,
     };
     let cases = [
         ("alpha", &first.sid, false, "ALPHA_FIRST"),

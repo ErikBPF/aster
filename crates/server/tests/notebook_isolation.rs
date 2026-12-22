@@ -322,6 +322,7 @@ async fn model_sid(fixture: &Fixture, subject: &str, groups: &[&str]) -> String 
                 roles: vec![Role::Editor],
                 groups,
                 user_uuid: Some(user_uuid),
+                display_name: None,
             },
             None,
             now,
@@ -551,6 +552,7 @@ async fn current_identity_without_team_uuid_policy_cannot_use_cached_workspace_c
                 roles: vec![Role::Editor],
                 groups: vec!["/teams/alpha/members".into()],
                 user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                display_name: None,
             },
             None,
             now,
@@ -608,6 +610,7 @@ async fn postgres_team_target_route_refreshes_membership_on_every_workspace_requ
                 roles: vec![Role::Editor],
                 groups: vec!["/teams/alpha/members".into()],
                 user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                display_name: None,
             },
             None,
             now,
@@ -778,6 +781,7 @@ async fn postgres_team_target_route_uses_fresh_uuid_groups_and_never_activates_w
                 // Cached path claims are intentionally not the UUID authority.
                 groups: vec!["/teams/alpha/maintainers".into()],
                 user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                display_name: None,
             },
             None,
             now,
@@ -928,6 +932,7 @@ async fn postgres_team_target_route_uses_fresh_uuid_groups_and_never_activates_w
         roles: vec![Role::Viewer],
         groups: vec![BETA_MEMBER.into(), BETA_MAINTAINER.into()],
         user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+        display_name: None,
     };
     assert_eq!(
         reopened
@@ -972,6 +977,7 @@ async fn cached_team_maintainer_loses_target_write_after_current_group_removal()
                     "/teams/alpha/maintainers".into(),
                 ],
                 user_uuid: Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+                display_name: None,
             },
             None,
             now,
@@ -1919,6 +1925,7 @@ async fn target_change_and_restart_keep_an_unsynced_session_on_its_original_targ
         roles: vec![Role::Editor],
         groups: vec!["/teams/alpha/members".into()],
         user_uuid: None,
+        display_name: None,
     };
     let old_store = reopened
         .workspace("alpha", &principal, &alice, false)
@@ -2152,6 +2159,7 @@ async fn postgres_team_target_route_multi_repository_registry_is_scoped_and_vers
                 roles: vec![Role::Viewer],
                 groups: vec![],
                 user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                display_name: None,
             },
             None,
             now,
@@ -2587,6 +2595,7 @@ async fn workspace_sid(sessions: &InMemorySessions, subject: &str) -> String {
                 roles: vec![Role::Editor],
                 groups: vec![],
                 user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                display_name: None,
             },
             None,
             now,

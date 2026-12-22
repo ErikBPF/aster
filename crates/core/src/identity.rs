@@ -36,6 +36,10 @@ pub struct Identity {
     /// Stable provider user UUID from an explicitly configured signed claim.
     /// Missing until the deployed provider's claim mapping is verified.
     pub user_uuid: Option<String>,
+    /// Display-only pretty name from a configured verified claim. It is never
+    /// an authorization, ownership, grant or audit key: `subject` is that key.
+    /// An `Identity` is not persisted through serde, so this needs no default.
+    pub display_name: Option<String>,
 }
 
 /// One current identity read. Groups must use the same stable identifiers as

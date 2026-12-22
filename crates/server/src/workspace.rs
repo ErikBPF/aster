@@ -1455,6 +1455,7 @@ mod tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         let recovery = Arc::new(UnavailableRecovery {
             inner: crate::workspace_recovery::ObjectRecovery {
@@ -1511,6 +1512,7 @@ mod tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         let service = Arc::new(
             Workspaces::connect(&std::env::var("ASTER_TEST_METADATA_URL").unwrap())
@@ -1545,6 +1547,7 @@ mod tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         let stranger = Principal {
             subject: aster_core::new_sid().unwrap(),
@@ -1612,6 +1615,7 @@ mod tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         let created = service.create(&principal, "Durability").await.unwrap();
         let writer = WriterContext {
@@ -1844,6 +1848,7 @@ mod checkout_tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![member.into(), maintainer.into()],
             user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+            display_name: None,
         };
         let database = std::env::var("ASTER_TEST_METADATA_URL").unwrap();
         let team = format!("clone-{}", aster_core::new_sid().unwrap());
@@ -2575,6 +2580,7 @@ mod read_cancellation_tests {
             roles: vec![aster_core::Role::Editor],
             groups: vec![member.into(), maintainer.into()],
             user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+            display_name: None,
         };
         let hosting = Arc::new(Hosting);
         let targets = Arc::new(

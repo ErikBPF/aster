@@ -1105,6 +1105,7 @@ async fn managed_ai_viewer_with_chat_grant() {
                 roles: vec![Role::Viewer],
                 groups: vec![],
                 user_uuid: Some(uuid.into()),
+                display_name: None,
             },
             None,
             std::time::SystemTime::now()

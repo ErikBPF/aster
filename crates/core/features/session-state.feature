@@ -33,6 +33,22 @@ Feature: Shared session and handshake state
     And that session is resolved at time 1001
     Then no session is resolved
 
+  @display-name
+  Scenario: A verified session keeps the display name beside the subject
+    Given a session store with a 3600 second idle timeout
+    When a verified identity "Alice Example" is signed in as subject "alice" at time 1000
+    And that session is resolved at time 1001
+    Then the session resolves to subject "alice"
+    And the session carries display name "Alice Example"
+
+  @display-name
+  Scenario: A verified session without a display name still signs in
+    Given a session store with a 3600 second idle timeout
+    When a verified identity with no display name is signed in as subject "alice" at time 1000
+    And that session is resolved at time 1001
+    Then the session resolves to subject "alice"
+    And the session carries no display name
+
   Scenario: Sessions are listed per subject
     Given a session store with a 3600 second idle timeout
     And a session created for "alice" with roles "editor" at time 1000

@@ -6,9 +6,9 @@
 
 use aster_core::{
     authorize, authorize_engine, relevant, require, Action, Cell, ColumnSchema, CoreError,
-    DataContract, EngineId, HandshakeStore, InMemoryGrants, InMemoryHandshakes, InMemorySecrets,
-    InMemorySessions, InMemoryUserState, Notebook, Principal, Role, SecretStore, SessionRecord,
-    SessionRegistry, TableModel, TableRef, TableSchema, UserState, WorkingState,
+    DataContract, EngineId, HandshakeStore, Identity, InMemoryGrants, InMemoryHandshakes,
+    InMemorySecrets, InMemorySessions, InMemoryUserState, Notebook, Principal, Role, SecretStore,
+    SessionRecord, SessionRegistry, TableModel, TableRef, TableSchema, UserState, WorkingState,
 };
 use cucumber::{given, then, when, World};
 
@@ -83,6 +83,26 @@ async fn a_principal(world: &mut App, subject: String, roles: String) {
             .collect(),
         groups: vec![],
         user_uuid: None,
+        display_name: None,
+    });
+}
+
+#[given(expr = "a principal {string} with display name {string} and roles {string}")]
+async fn a_principal_with_display_name(
+    world: &mut App,
+    subject: String,
+    display_name: String,
+    roles: String,
+) {
+    world.principal = Some(Principal {
+        subject,
+        roles: roles
+            .split(',')
+            .map(|role_name| role(role_name.trim()))
+            .collect(),
+        groups: vec![],
+        user_uuid: None,
+        display_name: Some(display_name),
     });
 }
 
@@ -261,6 +281,50 @@ async fn create_session(world: &mut App, subject: String, roles: String, now: i6
 #[given(expr = "a session created for {string} with roles {string} at time {int}")]
 async fn a_session(world: &mut App, subject: String, roles: String, now: i64) {
     create_session(world, subject, roles, now).await;
+}
+
+#[when(expr = "a verified identity {string} is signed in as subject {string} at time {int}")]
+async fn create_verified_session(world: &mut App, display_name: String, subject: String, now: i64) {
+    create_verified(world, Some(display_name), subject, now).await;
+}
+
+#[when(
+    expr = "a verified identity with no display name is signed in as subject {string} at time {int}"
+)]
+async fn create_verified_session_without_name(world: &mut App, subject: String, now: i64) {
+    create_verified(world, None, subject, now).await;
+}
+
+async fn create_verified(world: &mut App, display_name: Option<String>, subject: String, now: i64) {
+    let record = world
+        .sessions()
+        .create_verified(
+            &Identity {
+                subject,
+                roles: vec![Role::Editor],
+                groups: vec![],
+                user_uuid: None,
+                display_name,
+            },
+            None,
+            now,
+        )
+        .await
+        .expect("the verified session is created");
+    world.sid = record.sid.clone();
+    world.record = Some(record);
+}
+
+#[then(expr = "the session carries display name {string}")]
+async fn session_display_name(world: &mut App, display_name: String) {
+    let record = world.record.as_ref().expect("a session was resolved");
+    assert_eq!(record.display_name.as_deref(), Some(display_name.as_str()));
+}
+
+#[then("the session carries no display name")]
+async fn session_without_display_name(world: &mut App) {
+    let record = world.record.as_ref().expect("a session was resolved");
+    assert!(record.display_name.is_none());
 }
 
 #[when(expr = "that session is resolved at time {int}")]

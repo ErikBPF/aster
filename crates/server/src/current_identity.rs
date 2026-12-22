@@ -331,6 +331,7 @@ pub(crate) async fn refresh_for_shared(
         roles: current.roles,
         groups: current.groups,
         user_uuid: Some(uuid.to_string()),
+        display_name: None,
     })
 }
 
@@ -779,6 +780,7 @@ mod tests {
             roles: vec![Role::Editor],
             groups: vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()],
             user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+            display_name: None,
         }
     }
 

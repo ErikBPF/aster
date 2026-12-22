@@ -149,6 +149,7 @@ impl SessionRegistry for ValkeySessions {
             user_agent,
         );
         record.user_uuid = identity.user_uuid.clone();
+        record.display_name = identity.display_name.clone();
         record.verified = true;
         self.persist(record).await
     }
@@ -169,6 +170,7 @@ impl SessionRegistry for ValkeySessions {
             user_agent,
         );
         record.user_uuid = identity.user_uuid.clone();
+        record.display_name = identity.display_name.clone();
         record.verified = true;
         record.engine_token = engine_token;
         self.persist(record).await
@@ -381,6 +383,7 @@ mod tests {
                     roles: vec![Role::Editor],
                     groups: vec!["/org/analysts".into()],
                     user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+                    display_name: Some("Alice Example".into()),
                 },
                 Some(token.clone()),
                 Some("test".into()),
@@ -404,6 +407,11 @@ mod tests {
         assert_eq!(
             seen.user_uuid.as_deref(),
             Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        );
+        assert_eq!(
+            seen.display_name.as_deref(),
+            Some("Alice Example"),
+            "the display name survives the Valkey round trip"
         );
 
         one_handshakes

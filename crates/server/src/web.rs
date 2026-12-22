@@ -173,10 +173,18 @@ fn layout(
     out.push_str(
         "<div class=\"spacer\"></div><div class=\"who\"><span class=\"status\" id=\"status\"></span>",
     );
+    // The display name is cosmetic; the signed-in subject stays the element's
+    // `title` because grants and ownership are keyed on it, never on the name.
+    let shown = principal
+        .display_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&principal.subject);
     out.push_str(&format!(
-        "<code class=\"subject\">{}</code><span class=\"chip\">{}</span>\
+        "<code class=\"subject\" title=\"{}\">{}</code><span class=\"chip\">{}</span>\
          <a class=\"btn ghost\" href=\"{}\">sign out</a></div></header><main class=\"wrap\">",
         escape(&principal.subject),
+        escape(shown),
         escape(&role),
         with_base(base, "/logout"),
     ));
@@ -1486,6 +1494,7 @@ mod tests {
             roles: vec![],
             groups: vec![],
             user_uuid: None,
+            display_name: None,
         };
         let shell = super::layout(None, "/aster", "catalog", "catalog", &principal, "");
         assert!(shell.contains("href=\"/aster/catalog\""), "{shell}");

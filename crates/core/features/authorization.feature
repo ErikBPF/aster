@@ -30,6 +30,12 @@ Feature: Authorization decides what a principal may do
     When "alice" asks to use engine "trino-other"
     Then the engine request is refused as unauthorized
 
+  @display-name
+  Scenario: A display name never grants authority
+    Given a principal "mallory" with display name "root" and roles "viewer"
+    When the principal asks to administer
+    Then the request is refused as unauthorized
+
   Scenario: An unknown subject has no engine access
     Given a principal "mallory" with roles "editor"
     When "mallory" asks to use engine "trino-local"

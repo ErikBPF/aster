@@ -222,6 +222,7 @@ async fn a_protected_catalog_uses_the_session_token() {
         roles: vec![Role::Editor],
         groups: vec![],
         user_uuid: None,
+        display_name: None,
     };
     let record = sessions
         .create_verified_with_token(
@@ -253,6 +254,7 @@ async fn an_expired_session_token_is_not_forwarded_to_the_protected_catalog() {
         roles: vec![Role::Editor],
         groups: vec![],
         user_uuid: None,
+        display_name: None,
     };
     let record = sessions
         .create_verified_with_token(

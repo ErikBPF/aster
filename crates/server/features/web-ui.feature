@@ -31,3 +31,21 @@ Feature: Web shell
   Scenario: An unidentified caller is sent to sign in
     When a caller without identity opens the index page
     Then the response status is 303
+
+  @display-name
+  Scenario: The header shows the display name and keeps the subject as the key
+    Given a verified session for subject "alice" with display name "Alice Example"
+    When the browser opens the index page with that session
+    Then the header shows "Alice Example" and titles the subject "alice"
+
+  @display-name
+  Scenario: A session without a display name shows the subject
+    Given a verified session for subject "alice" with no display name
+    When the browser opens the index page with that session
+    Then the header shows "alice" and titles the subject "alice"
+
+  @display-name
+  Scenario: A display name never replaces the subject that owns the notebook
+    Given a verified session for subject "alice" with display name "Alice Example"
+    When the browser opens the "sales" notebook page with that session
+    Then the response status is 200
