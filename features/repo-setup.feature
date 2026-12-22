@@ -26,6 +26,7 @@ Feature: Repository conventions and starting setup
     And it installs the build-time tools the runner image does not ship
     And it installs the browser the contract harness drives
     And it restores the cargo cache before the gate and saves it whatever the outcome
+    And it caches the compiled target, which only the default branch seeds
     And every action it uses is pinned to a full commit SHA
     And it cancels an in-flight run of the same ref
 

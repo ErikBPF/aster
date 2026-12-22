@@ -66,6 +66,50 @@ check "the test workflow cancels an in-flight run of the same ref" \
   contains .github/workflows/test.yml 'cancel-in-progress: true'
 check "the test workflow installs the protoc the build scripts need" \
   contains .github/workflows/test.yml 'protobuf-compiler'
+# The restore and the save are separate steps carrying the same path, so each is
+# read from its own block: one file-wide grep would still pass with either step
+# deleted, and the save step would cover for a missing restore.
+step_contains() {
+  awk -v want="$1" -v needle="$2" '
+    $0 ~ "^      - name: " want "$" { inside = 1; next }
+    inside && /^      - name:/ { exit }
+    inside && index($0, needle) { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' .github/workflows/test.yml
+}
+
+# The save condition must be the whole conjunction. A substring test is not
+# enough: rewriting the final `&&` as `||` keeps the default-branch clause while
+# making a cache miss sufficient on its own, so a pull request would write a
+# multi-gigabyte branch-scoped entry and the shared cache would thrash. Whitespace
+# is normalised, the expression is not.
+save_requires_default_branch() {
+  local actual expected
+  actual=$(awk -v want="Save target cache" '
+    $0 ~ "^      - name: " want "$" { inside = 1; next }
+    inside && /^      - name:/ { exit }
+    inside && /^ *if:/ {
+      line = $0
+      sub(/^ *if: */, "", line)
+      gsub(/[[:space:]]+/, " ", line)
+      sub(/ $/, "", line)
+      print line
+      exit
+    }
+  ' .github/workflows/test.yml)
+  expected="always() && github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'"
+  [ "$actual" = "$expected" ]
+}
+
+check "the test workflow restores the compiled target" \
+  step_contains "Restore target cache" "path: target/debug"
+check "the test workflow saves the compiled target" \
+  step_contains "Save target cache" "path: target/debug"
+# The condition must be the whole conjunction: a substring test lets a rewritten
+# `&&`/`||` keep the clause while making a cache miss sufficient on a pull
+# request, which is the thrash the condition exists to prevent.
+check "the compiled target is saved by the default branch only" \
+  save_requires_default_branch
 check "the test workflow installs the browser the S7 contract drives" \
   contains .github/workflows/test.yml 'playwright install'
 check "every workflow action is pinned to a full commit SHA" \
