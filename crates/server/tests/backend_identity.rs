@@ -626,6 +626,7 @@ async fn managed_compute_obeys_exact_pairs_and_ignores_database_grants() {
                     roles: vec![Role::Editor],
                     groups: vec![],
                     user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+                    display_name: None,
                 },
                 None,
                 now,

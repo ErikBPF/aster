@@ -155,6 +155,7 @@ async fn managed_access_admin_and_revocation() {
                 roles: vec![Role::Admin],
                 groups: vec![ADMIN.into(), USER.into()],
                 user_uuid: Some("cccccccc-cccc-4ccc-8ccc-cccccccccccc".into()),
+                display_name: None,
             },
             None,
             now(),

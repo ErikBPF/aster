@@ -127,6 +127,7 @@ mod tests {
             roles: vec![Role::Admin],
             groups: vec!["operators".into()],
             user_uuid: None,
+            display_name: None,
         };
         assert!(policy.admin(&caller));
         assert!(!policy.can_query(&caller));
