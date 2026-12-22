@@ -48,6 +48,41 @@ check "the test workflow runs on push and on pull requests" \
 # contracts or the docs.
 check "the test workflow runs on every pull request, not a path-filtered subset" \
   bash -c '! awk "/^on:/{f=1;next} f && /^[a-zA-Z]/{f=0} f" .github/workflows/test.yml | grep -Eq "^[[:space:]]+paths:"'
+
+# One trigger's indented sub-lines from the `on:` block, so a filter is read from
+# the trigger it belongs to rather than from the file.
+trigger_body() {
+  awk -v key="$1" '
+    /^on:/ { inon = 1; next }
+    inon && /^[^[:space:]]/ { inon = 0 }
+    inon && $0 == "  " key ":" { inp = 1; next }
+    inp && /^  [^[:space:]]/ { inp = 0 }
+    inp { print }
+  ' .github/workflows/test.yml
+}
+
+# `push:` restricted to the default branch. An unfiltered one fires this job a
+# second time for every branch that has a pull request open: the push event
+# carries `refs/heads/<branch>` and the pull request event `refs/pull/N/merge`,
+# so the concurrency group cannot cancel one against the other. The branch push
+# also cannot seed the target cache, which only the default branch does.
+push_is_default_branch_only() {
+  local body
+  body=$(trigger_body push)
+  printf '%s\n' "$body" | grep -Eq '^[[:space:]]+branches:[[:space:]]*\[main\][[:space:]]*$' &&
+    ! printf '%s\n' "$body" | grep -Eq '\[[^]]*,'
+}
+
+# `pull_request:` with no `branches`/`paths`/`tags` filter, so every pull request
+# is gated.
+pull_request_has_no_filter() {
+  local body
+  body=$(trigger_body pull_request)
+  ! printf '%s\n' "$body" | grep -Eq '(branches|paths|tags)(-ignore)?:'
+}
+
+check "the test workflow restricts pushes to the default branch" push_is_default_branch_only
+check "the test workflow leaves the pull request trigger unfiltered" pull_request_has_no_filter
 check "the test workflow runs the commands the gate runs" \
   bash -c '
     set -euo pipefail
