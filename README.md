@@ -9,10 +9,12 @@ Aster is a Git-backed SQL notebook with a web editor and terminal client.
 It browses catalogs, runs queries through configured engines, records an audit
 trail, and offers personal AI helpers with private notebook chat.
 
-**Release:** [0.1.7](docs/releases/v0.1.7.md) answers the bare base path when a
+**Release:** [0.1.7](docs/releases/v0.1.7.md) adds a Terraform-managed access
+policy — group rules for catalogs, compute and AI models, with a read-only Admin
+page for a signed-in administrator — and answers the bare base path when a
 gateway forwards it with a trailing slash: the server mounts its surface under a
-prefix, and `/aster/` — the form a browser asks for — is now redirected to
-`/aster` instead of 404. It keeps the protected catalog 0.1.6 added, the
+prefix, and `/aster/` is now redirected to `/aster` instead of 404. It keeps the
+protected catalog 0.1.6 added, the
 simulation switches 0.1.4 added, the search-path fix in 0.1.5 and the
 multi-platform `linux/amd64` and `linux/arm64` Docker Hub image. The chart ships
 PostgreSQL, Valkey, notebook and catalog-asset persistence, Prometheus metrics

@@ -29,6 +29,8 @@ annotations:
     - name: documentation
       url: https://github.com/ErikBPF/aster/tree/main/docs
   artifacthub.io/changes: |
+    - kind: added
+      description: Terraform-managed access policy with a read-only Admin page
     - kind: fixed
       description: Answer the bare base path when a gateway forwards it with a trailing slash
 kubeVersion: ">=1.27.0-0"
