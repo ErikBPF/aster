@@ -204,7 +204,7 @@ impl PolarisCatalog {
         let path = format!("namespaces/{}/tables", encode_segment(namespace));
         let mut tables = Vec::new();
         let mut names = HashSet::new();
-        for item in self.pages(&path, "identifiers", budget).await? {
+        for item in self.pages(&path, "identifiers", &[], budget).await? {
             let item: GenericIdentifier =
                 serde_json::from_value(item).map_err(|_| invalid("Iceberg identifier"))?;
             aster_core::catalog::namespace_segments("", &item.namespace)?;
@@ -227,6 +227,7 @@ impl PolarisCatalog {
         &self,
         path: &str,
         field: &str,
+        params: &[(&str, &str)],
         budget: &mut Budget,
     ) -> Result<Vec<serde_json::Value>> {
         let mut all = Vec::new();
@@ -234,6 +235,9 @@ impl PolarisCatalog {
         let mut token: Option<String> = None;
         loop {
             let mut request = self.request(path, budget).await?;
+            if !params.is_empty() {
+                request = request.query(params);
+            }
             if let Some(token) = &token {
                 request = request.query(&[("pageToken", token)]);
             }
@@ -380,13 +384,11 @@ impl PolarisCatalog {
     /// Namespaces, reading through the supplied operation budget.
     async fn namespaces_with(&self, budget: &mut Budget) -> Result<Vec<Namespace>> {
         let mut seen = HashSet::new();
-        self.pages("namespaces", "namespaces", budget)
+        self.pages("namespaces", "namespaces", &[], budget)
             .await?
             .into_iter()
             .map(|item| {
-                let segments: Vec<String> =
-                    serde_json::from_value(item).map_err(|_| invalid("namespace"))?;
-                aster_core::catalog::namespace_segments("", &segments)?;
+                let segments = parse_namespace(item)?;
                 if !seen.insert(segments.clone()) {
                     return Err(invalid("duplicate namespace"));
                 }
@@ -396,6 +398,39 @@ impl PolarisCatalog {
                 })
             })
             .collect()
+    }
+
+    /// The child namespaces of `parent`, reading through the supplied budget.
+    /// Without a `parent` the Iceberg REST API lists top-level namespaces only,
+    /// so child discovery needs the explicit `parent` query; the parts join with
+    /// the namespace separator `\u{1f}`, and reqwest URL-encodes the query value.
+    async fn child_namespaces_with(
+        &self,
+        parent: &[String],
+        budget: &mut Budget,
+    ) -> Result<Vec<Namespace>> {
+        let parent = aster_core::catalog::namespace_segments("", parent)?;
+        let separator = parent.join("\u{1f}");
+        let mut seen = HashSet::new();
+        let mut children = Vec::new();
+        for item in self
+            .pages("namespaces", "namespaces", &[("parent", separator.as_str())], budget)
+            .await?
+        {
+            let segments = parse_namespace(item)?;
+            // A child extends the parent by exactly one component.
+            if segments.len() != parent.len() + 1 || segments[..parent.len()] != parent[..] {
+                return Err(invalid("child namespace"));
+            }
+            if !seen.insert(segments.clone()) {
+                return Err(invalid("duplicate namespace"));
+            }
+            children.push(Namespace {
+                name: segments.join("."),
+                segments,
+            });
+        }
+        Ok(children)
     }
 
     /// One namespace's descriptors qualified by its structured segments.
@@ -554,6 +589,20 @@ impl Catalog for PolarisCatalog {
 
     async fn list_namespaces_as(&self, token: Option<&str>) -> Result<Vec<Namespace>> {
         self.namespaces_with(&mut Budget::for_caller(token)).await
+    }
+
+    async fn list_child_namespaces(&self, segments: &[String]) -> Result<Vec<Namespace>> {
+        self.child_namespaces_with(segments, &mut Budget::default())
+            .await
+    }
+
+    async fn list_child_namespaces_as(
+        &self,
+        segments: &[String],
+        token: Option<&str>,
+    ) -> Result<Vec<Namespace>> {
+        self.child_namespaces_with(segments, &mut Budget::for_caller(token))
+            .await
     }
 
     async fn list_tables_qualified(&self, segments: &[String]) -> Result<Vec<TableRef>> {
@@ -1421,6 +1470,14 @@ fn opaque_namespace(segments: &[String]) -> Result<&str> {
     }
 }
 
+/// One Iceberg REST namespace listing item, validated as a segment array.
+fn parse_namespace(item: serde_json::Value) -> Result<Vec<String>> {
+    let segments: Vec<String> =
+        serde_json::from_value(item).map_err(|_| invalid("namespace"))?;
+    aster_core::catalog::namespace_segments("", &segments)?;
+    Ok(segments)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1589,6 +1646,24 @@ mod tests {
             })
             .await;
         assert!(miss.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_catalog_without_nesting_lists_no_child_namespaces() {
+        // The default trait method returns an empty list, so a flat adapter
+        // (here the mock catalog) keeps its two-level browse unchanged.
+        let catalog = catalog_from_config(&catalog_config("mock")).expect("mock");
+        let parent = vec!["aster_demo".to_string()];
+        assert!(catalog
+            .list_child_namespaces(&parent)
+            .await
+            .expect("children")
+            .is_empty());
+        assert!(catalog
+            .list_child_namespaces_as(&parent, Some("caller-jwt"))
+            .await
+            .expect("children")
+            .is_empty());
     }
 
     #[tokio::test]
