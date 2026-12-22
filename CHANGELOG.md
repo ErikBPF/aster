@@ -4,6 +4,52 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
+## [0.1.7] - 2026-12-21
+
+Release carrying the Terraform-managed access policy and the base-path fix.
+
+### Added
+
+- Terraform-managed access. The server loads a reviewed, immutable JSON policy
+  once at startup when `ASTER_ACCESS_POLICY_FILE` and `ASTER_ACCESS_POLICY_SHA256`
+  name it and pin its digest; an unreadable file, a bad pin, an invalid grant or
+  a missing protected binding blocks startup. Group rules then decide which
+  catalogs, compute and AI models a signed-in user may use, and a signed-in
+  administrator gets a read-only **Admin** page showing the active revision and
+  its group rules, with no edit control and no credential. Omitting both
+  settings selects legacy mode, so a deployment that does not mount a policy is
+  unchanged. See
+  [`docs/deploy.md`](docs/deploy.md#terraform-managed-access) and
+  `crates/server/features/terraform-access.feature`.
+- The *Admin* tab appears only for a caller the loaded policy marks as an
+  administrator; the page states the revision and is read-only by construction.
+
+### Fixed
+
+- A deployment behind a path-preserving gateway mounts its whole surface under a
+  prefix, and `nest` matches the prefix and the prefix with a path under it — but
+  not the bare prefix with a trailing slash, which is the form a browser asks for
+  when the URL is typed or linked with one. `/aster` answered 303 while `/aster/`
+  answered 404. The bare mount now redirects to the prefix, and the route is
+  registered only when a prefix is configured, so a deployment at the root is
+  unchanged.
+- `crates/server/features/base-path.feature` gains *"The bare mount with a
+  trailing slash is answered"*, bound in `crates/server/tests/contracts.rs`.
+
+### Changed
+
+- Helm chart version `0.1.7` defaults to the `v0.1.7` image.
+
+### Known limitations
+
+- The Terraform-managed access contract is `@unautomated`: its scenarios are
+  draft Gherkin bound to no runner yet, so the feature ships on review and
+  targeted tests rather than on an executable end-to-end contract.
+- A managed deployment cannot be returned to legacy mode by removing both
+  settings; roll out a compatible revision that preserves revocations instead.
+
+See [the 0.1.7 release notes](docs/releases/v0.1.7.md#known-limitations).
+
 ## [0.1.6] - 2026-12-18
 
 Feature release letting a catalog hold no credential and authorize every browse
