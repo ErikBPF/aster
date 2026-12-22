@@ -66,12 +66,40 @@ check "the test workflow cancels an in-flight run of the same ref" \
   contains .github/workflows/test.yml 'cancel-in-progress: true'
 check "the test workflow installs the protoc the build scripts need" \
   contains .github/workflows/test.yml 'protobuf-compiler'
-check "the test workflow caches the compiled target" \
-  contains .github/workflows/test.yml "path: target/debug"
-# A branch-scoped multi-gigabyte entry per pull request would evict the shared
-# caches, so the target must be seeded by the default branch only.
-check "the test workflow saves the compiled target from the default branch only" \
-  bash -c 'grep -A2 "name: Save target cache" .github/workflows/test.yml | grep -q "refs/heads/main"'
+# The restore and the save are separate steps carrying the same path, so each is
+# read from its own block: one file-wide grep would still pass with either step
+# deleted, and the save step would cover for a missing restore.
+step_contains() {
+  awk -v want="$1" -v needle="$2" '
+    $0 ~ "^      - name: " want "$" { inside = 1; next }
+    inside && /^      - name:/ { exit }
+    inside && index($0, needle) { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' .github/workflows/test.yml
+}
+
+# The save must require the default branch. `!=` would read as "mentions the
+# default branch" to a loose grep while letting every pull request seed a
+# multi-gigabyte branch-scoped entry and leaving the default branch never to
+# seed the shared one.
+save_requires_default_branch() {
+  awk -v want="Save target cache" '
+    $0 ~ "^      - name: " want "$" { inside = 1; next }
+    inside && /^      - name:/ { exit }
+    inside && /^ *if:/ {
+      if ($0 ~ /github\.ref == .refs\/heads\/main./ && $0 !~ /github\.ref != /) found = 1
+      exit
+    }
+    END { exit found ? 0 : 1 }
+  ' .github/workflows/test.yml
+}
+
+check "the test workflow restores the compiled target" \
+  step_contains "Restore target cache" "path: target/debug"
+check "the test workflow saves the compiled target" \
+  step_contains "Save target cache" "path: target/debug"
+check "the compiled target is saved by the default branch only" \
+  save_requires_default_branch
 check "the test workflow installs the browser the S7 contract drives" \
   contains .github/workflows/test.yml 'playwright install'
 check "every workflow action is pinned to a full commit SHA" \
