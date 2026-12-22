@@ -61,6 +61,9 @@ just chart-lint    # when charts/ or manifests changed
 
 Report evidence (command + result). If you ran on the remote host, say so.
 
+When opening a PR, follow the [PR template](.github/pull_request_template.md)
+even when supplying the body from the command line. Report only observed results.
+
 ## Behavior files
 
 Every behavior change lands with a `.feature` beside the code it validates and a

@@ -112,7 +112,10 @@ minikube. Pin a digest for a release.
    affected `.feature` in the same change. Update the relevant
    [handbook page](docs/README.md) when shipped behavior or an owner command
    changes; keep planned behavior visibly labelled.
-5. Human review: the reviewer reads the diff in `tuicr`; treat `issue` comments
+5. Use the [PR template](.github/pull_request_template.md). Keep each section
+   proportional to the change. Distinguish observable behavior from implementation
+   and state what your evidence leaves unverified.
+6. Human review: the reviewer reads the diff in `tuicr`; treat `issue` comments
    as blocking and answer every other comment.
 
 Commit messages are Conventional Commits (`feat(core): ...`), imperative,
