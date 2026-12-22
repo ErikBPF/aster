@@ -4,8 +4,8 @@ description: |
   Git-backed SQL notebooks: API server, browser UI, terminal client and the
   metadata reconcile controller.
 type: application
-version: 0.1.7
-appVersion: "0.1.7"
+version: 0.1.8
+appVersion: "0.1.8"
 home: https://github.com/ErikBPF/aster
 sources:
   - https://github.com/ErikBPF/aster
@@ -30,9 +30,9 @@ annotations:
       url: https://github.com/ErikBPF/aster/tree/main/docs
   artifacthub.io/changes: |
     - kind: added
-      description: Terraform-managed access policy with a read-only Admin page
-    - kind: fixed
-      description: Answer the bare base path when a gateway forwards it with a trailing slash
+      description: Show the signed-in user's pretty name in the header
+    - kind: added
+      description: Navigate nested namespaces in the catalog view to the tables at the leaf
 kubeVersion: ">=1.27.0-0"
 dependencies:
   # A dedicated instance per decision D18: session state is not shared with

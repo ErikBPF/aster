@@ -4,7 +4,9 @@ All notable changes to Aster are recorded here. The project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html); alpha releases may
 change configuration and data formats without a migration path.
 
-## [Unreleased]
+## [0.1.8] - 2026-12-22
+
+Feature release naming the signed-in user and letting the catalog tree go deeper.
 
 ### Added
 
@@ -14,6 +16,21 @@ change configuration and data formats without a migration path.
   authorization, ownership and grant key, and remains the header element's
   `title`. An absent, blank, over-long or control-character claim falls back to
   the subject.
+- The catalog tree expands through **nested namespaces** to the tables at the
+  leaf. Polaris lists children with `?parent=`, which the adapter did not ask
+  for, so a child namespace was invisible; a namespace now returns its children
+  and its tables together, the rail nests them, and the browser search index
+  walks the tree to a documented depth. A catalog without nesting behaves as it
+  did. `crates/server/features/catalog-navigation.feature` carries the new
+  scenarios.
+
+### Changed
+
+- Helm chart version `0.1.8` defaults to the `v0.1.8` image.
+
+### Known limitations
+
+See [the 0.1.8 release notes](docs/releases/v0.1.8.md#known-limitations).
 
 ## [0.1.7] - 2026-12-21
 
