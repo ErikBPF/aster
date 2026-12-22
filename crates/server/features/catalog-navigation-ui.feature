@@ -7,10 +7,16 @@ Feature: Catalog navigation workspace
     Given visible catalogs and schemas
     When Alice opens the catalog page
     Then the left rail lists every visible catalog
-    When Alice expands a catalog and a schema
-    Then the rail lists their schemas and tables
+    When Alice expands a catalog, a schema and a child schema
+    Then the rail lists schemas, child schemas and tables
+    And an empty schema shows an empty state instead of a dead toggle
     When Alice selects a table
     Then the detail pane shows Details, Docs, History and Permissions
+
+  Scenario: A deep link reaches a table at any nesting depth
+    When Alice opens a catalog table URL whose namespace nests
+    Then the rail expands each ancestor schema down to that table
+    And the detail pane selects it
 
   Scenario: Details and permissions stay honest
     When Alice opens a table

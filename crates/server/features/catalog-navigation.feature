@@ -17,9 +17,35 @@ Feature: Navigable catalog workspace
     When Alice expands schema "default"
     Then the tree lists table "orders"
 
+  Scenario: A namespace expands into its child namespaces and its tables
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice opens the catalog tree
+    Then the tree lists catalog "polaris-nested"
+    When Alice expands catalog "polaris-nested"
+    Then the tree lists schema "sales"
+    When Alice expands schema "sales"
+    Then the tree lists schema "sales.eu"
+    And the tree lists table "orders"
+    When Alice expands schema "sales.eu"
+    Then the tree lists table "regional_orders"
+
+  Scenario: A leaf namespace has no child namespaces
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice opens the catalog tree
+    And Alice expands catalog "polaris-nested"
+    And Alice expands schema "sales"
+    And Alice expands schema "sales.eu"
+    Then the tree lists no child namespaces
+    And the tree lists table "regional_orders"
+
   Scenario: Search index contains nested tables
     When Alice opens the catalog search index
     Then the search index includes table "orders"
+
+  Scenario: Search index contains tables in nested namespaces
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice opens the catalog search index
+    Then the search index includes table "regional_orders"
 
   Scenario: A table detail shows metadata and effective permissions
     When Alice selects catalog "polaris-local" schema "default" table "orders"

@@ -2815,16 +2815,99 @@ if (catalogPage) {
   }
 
   function setExpanded(node, expanded) {
-    node.querySelector('.tree-children').hidden = !expanded;
+    const children = node.querySelector('.tree-children');
+    if (children) children.hidden = !expanded;
     const toggle = node.querySelector('.tree-toggle');
+    if (!toggle) return;
     toggle.textContent = expanded ? '▾' : '▸';
     toggle.setAttribute('aria-expanded', String(expanded));
     toggle.setAttribute('aria-label', (expanded ? 'Collapse ' : 'Expand ') + node.dataset.name);
   }
 
   function toggleBranch(node, expand) {
-    if (!node.querySelector('.tree-children').hidden) setExpanded(node, false);
+    const children = node.querySelector('.tree-children');
+    if (children && !children.hidden) setExpanded(node, false);
     else expand();
+  }
+
+  function namespaceNode(catalog, namespace) {
+    const child = document.createElement('div');
+    child.className = 'tree-node schema-node';
+    child.dataset.name = namespace.name;
+    child.dataset.token = namespace.token;
+    const head = document.createElement('div');
+    head.className = 'tree-row';
+    const toggle = treeButton('▸', 'tree-toggle', () => toggleBranch(child, () => expandNamespace(child, catalog, namespace.token)));
+    const label = treeButton(namespace.name, 'tree-label', () => selectEntity(catalog, namespace.token, null));
+    head.append(toggle, label);
+    const grandchildren = document.createElement('div');
+    grandchildren.className = 'tree-children';
+    grandchildren.hidden = true;
+    child.append(head, grandchildren);
+    setExpanded(child, false);
+    return child;
+  }
+
+  function tableNode(catalog, namespace, table) {
+    const child = document.createElement('div');
+    child.className = 'tree-node table-node';
+    child.dataset.name = table.name;
+    const head = document.createElement('div');
+    head.className = 'tree-row';
+    const spacer = document.createElement('span');
+    spacer.className = 'tree-spacer';
+    const label = treeButton(table.name, 'tree-label', () => selectEntity(catalog, namespace, table.name));
+    head.append(spacer, label);
+    child.appendChild(head);
+    return child;
+  }
+
+  function markEmptyNamespace(node, children) {
+    const toggle = node.querySelector('.tree-toggle');
+    if (toggle) {
+      const spacer = document.createElement('span');
+      spacer.className = 'tree-spacer';
+      toggle.replaceWith(spacer);
+    }
+    const note = document.createElement('p');
+    note.className = 'status';
+    note.textContent = 'Empty namespace.';
+    children.appendChild(note);
+  }
+
+  function namespaceSegments(token) {
+    if (!token) return [];
+    if (token[0] !== '~') return [token];
+    try {
+      const body = token.slice(1).replace(/-/g, '+').replace(/_/g, '/');
+      const padded = body + '='.repeat((4 - (body.length % 4)) % 4);
+      const bytes = Uint8Array.from(atob(padded), (character) => character.charCodeAt(0));
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      if (Array.isArray(parsed) && parsed.length && parsed.every((segment) => typeof segment === 'string' && segment)) return parsed;
+    } catch (error) {
+      // A malformed token cannot name a tree node; treat it as the raw token.
+    }
+    return [token];
+  }
+
+  function sameSegments(left, right) {
+    return left.length === right.length && left.every((value, index) => value === right[index]);
+  }
+
+  // Walk child namespaces down to `segments`, expanding each ancestor, so a
+  // deep link reaches a table at any nesting depth.
+  async function revealNamespace(catalogNode, catalog, segments) {
+    let container = catalogNode;
+    for (let depth = 1; depth <= segments.length; depth += 1) {
+      const prefix = segments.slice(0, depth);
+      const match = Array.from(container.querySelector('.tree-children').children)
+        .find((node) => node.classList.contains('schema-node') && sameSegments(namespaceSegments(node.dataset.token), prefix));
+      if (!match) return;
+      if (depth < segments.length) {
+        await expandNamespace(match, catalog, match.dataset.token);
+        container = match;
+      }
+    }
   }
 
   async function expandCatalog(node, catalog) {
@@ -2838,21 +2921,7 @@ if (catalogPage) {
       const value = await catalogJson('/api/catalog/tree?catalog=' + encodeURIComponent(catalog));
       children.replaceChildren();
       for (const namespace of value.namespaces || []) {
-        const child = document.createElement('div');
-        child.className = 'tree-node schema-node';
-        child.dataset.name = namespace.name;
-        child.dataset.token = namespace.token;
-        const head = document.createElement('div');
-        head.className = 'tree-row';
-        const toggle = treeButton('▸', 'tree-toggle', () => toggleBranch(child, () => expandSchema(child, catalog, namespace.token)));
-        const label = treeButton(namespace.name, 'tree-label', () => selectEntity(catalog, namespace.token, null));
-        head.append(toggle, label);
-        const grandchildren = document.createElement('div');
-        grandchildren.className = 'tree-children';
-        grandchildren.hidden = true;
-        child.append(head, grandchildren);
-        setExpanded(child, false);
-        children.appendChild(child);
+        children.appendChild(namespaceNode(catalog, namespace));
       }
       children.dataset.loaded = '1';
       navStatus.textContent = '';
@@ -2864,28 +2933,26 @@ if (catalogPage) {
     }
   }
 
-  async function expandSchema(node, catalog, namespace) {
+  async function expandNamespace(node, catalog, namespace) {
     const children = node.querySelector('.tree-children');
     if (!children.hidden) return;
     setExpanded(node, true);
     if (children.dataset.loaded === '1' || children.dataset.loading === '1') return;
     children.dataset.loading = '1';
-    navStatus.textContent = 'Loading tables…';
+    navStatus.textContent = 'Loading namespace…';
     try {
       const value = await catalogJson('/api/catalog/tree?catalog=' + encodeURIComponent(catalog) + '&namespace=' + encodeURIComponent(namespace));
       children.replaceChildren();
-      for (const table of value.tables || []) {
-        const child = document.createElement('div');
-        child.className = 'tree-node table-node';
-        child.dataset.name = table.name;
-        const head = document.createElement('div');
-        head.className = 'tree-row';
-        const spacer = document.createElement('span');
-        spacer.className = 'tree-spacer';
-        const label = treeButton(table.name, 'tree-label', () => selectEntity(catalog, namespace, table.name));
-        head.append(spacer, label);
-        child.appendChild(head);
-        children.appendChild(child);
+      const namespaces = value.namespaces || [];
+      const tables = value.tables || [];
+      for (const child of namespaces) {
+        children.appendChild(namespaceNode(catalog, child));
+      }
+      for (const table of tables) {
+        children.appendChild(tableNode(catalog, namespace, table));
+      }
+      if (!namespaces.length && !tables.length) {
+        markEmptyNamespace(node, children);
       }
       children.dataset.loaded = '1';
       navStatus.textContent = '';
@@ -3297,8 +3364,8 @@ if (catalogPage) {
       const namespace = params.get('namespace');
       const table = params.get('table');
       if (namespace) {
-        const schema = node.querySelector(`.schema-node[data-token="${CSS.escape(namespace)}"]`);
-        if (schema) await expandSchema(schema, catalog, namespace);
+        const segments = namespaceSegments(namespace);
+        if (segments.length) await revealNamespace(node, catalog, segments);
       }
       await selectEntity(catalog, namespace, table);
     } catch (error) {
@@ -3354,8 +3421,8 @@ if (catalogPage) {
     if (!node) return;
     await expandCatalog(node, result.catalog);
     if (result.namespace) {
-      const schema = node.querySelector(`.schema-node[data-token="${CSS.escape(result.namespace)}"]`);
-      if (schema) await expandSchema(schema, result.catalog, result.namespace);
+      const segments = namespaceSegments(result.namespace);
+      if (segments.length) await revealNamespace(node, result.catalog, segments);
     }
     await selectEntity(result.catalog, result.namespace, result.table);
   }

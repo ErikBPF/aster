@@ -1954,6 +1954,73 @@ fn names_table(sql: &str, table: &str) -> bool {
     false
 }
 
+/// Bound on the recursive `all=true` catalog tree. The response feeds the
+/// browser search index and AI context, so it must stay finite: at most
+/// `ALL_TREE_MAX_NAMESPACES` namespaces per catalog, expanding at most
+/// `ALL_TREE_MAX_DEPTH` levels below the root.
+const ALL_TREE_MAX_DEPTH: usize = 8;
+const ALL_TREE_MAX_NAMESPACES: usize = 256;
+
+/// Breadth-first namespace walk for the bounded `all=true` tree. Each entry
+/// carries its own tables. A flat catalog yields exactly its top-level list,
+/// so its response is unchanged.
+async fn catalog_tree_all(
+    state: &AppState,
+    principal: &Principal,
+    headers: &HeaderMap,
+    id: &str,
+) -> Vec<serde_json::Value> {
+    let mut rendered = Vec::new();
+    let mut queue: std::collections::VecDeque<(Vec<String>, usize)> =
+        std::collections::VecDeque::new();
+    queue.push_back((Vec::new(), 0));
+    while let Some((parent, depth)) = queue.pop_front() {
+        let children = if parent.is_empty() {
+            catalog_inventory::namespaces(state, principal, headers, id)
+                .await
+                .unwrap_or_default()
+        } else {
+            catalog_inventory::child_namespaces(state, principal, headers, id, &parent)
+                .await
+                .unwrap_or_default()
+        };
+        for child in children {
+            if rendered.len() >= ALL_TREE_MAX_NAMESPACES {
+                return rendered;
+            }
+            let Ok(segments) =
+                aster_core::catalog::namespace_segments(&child.name, &child.segments)
+            else {
+                continue;
+            };
+            let Ok(token) = web::namespace_token(&segments) else {
+                continue;
+            };
+            let mut tables = Vec::new();
+            if let Ok(entries) =
+                catalog_inventory::tables(state, principal, headers, id, &segments).await
+            {
+                for table in entries {
+                    tables.push(serde_json::json!({
+                        "name": table.table.name,
+                        "format": table.format,
+                        "schemaAvailable": table.schema_available,
+                    }));
+                }
+            }
+            rendered.push(serde_json::json!({
+                "name": child.name,
+                "token": token,
+                "tables": tables,
+            }));
+            if depth < ALL_TREE_MAX_DEPTH {
+                queue.push_back((segments, depth + 1));
+            }
+        }
+    }
+    rendered
+}
+
 async fn catalog_tree(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1968,45 +2035,12 @@ async fn catalog_tree(
             if !catalog_inventory::visible(&state, &principal, &headers, &id).await {
                 continue;
             }
-            let mut schemas = Vec::new();
-            if let Ok(namespaces) =
-                catalog_inventory::namespaces(&state, &principal, &headers, &id).await
-            {
-                for namespace in namespaces {
-                    let Ok(segments) = aster_core::catalog::namespace_segments(
-                        &namespace.name,
-                        &namespace.segments,
-                    ) else {
-                        continue;
-                    };
-                    let Ok(token) = web::namespace_token(&segments) else {
-                        continue;
-                    };
-                    let mut tables = Vec::new();
-                    if let Ok(entries) =
-                        catalog_inventory::tables(&state, &principal, &headers, &id, &segments)
-                            .await
-                    {
-                        for table in entries {
-                            tables.push(serde_json::json!({
-                                "name": table.table.name,
-                                "format": table.format,
-                                "schemaAvailable": table.schema_available,
-                            }));
-                        }
-                    }
-                    schemas.push(serde_json::json!({
-                        "name": namespace.name,
-                        "token": token,
-                        "tables": tables,
-                    }));
-                }
-            }
+            let namespaces = catalog_tree_all(&state, &principal, &headers, &id).await;
             catalogs.push(serde_json::json!({
                 "id": id,
                 "kind": catalog.kind(),
                 "health": catalog.health().await,
-                "namespaces": schemas,
+                "namespaces": namespaces,
             }));
         }
         return Ok(Json(serde_json::json!({
@@ -2020,9 +2054,23 @@ async fn catalog_tree(
             let segments = web::decode_namespace(namespace)?;
             let tables =
                 catalog_inventory::tables(&state, &principal, &headers, catalog, &segments).await?;
+            let children =
+                catalog_inventory::child_namespaces(&state, &principal, &headers, catalog, &segments)
+                    .await?;
+            let mut child_namespaces = Vec::new();
+            for child in children {
+                let child_segments =
+                    aster_core::catalog::namespace_segments(&child.name, &child.segments)?;
+                child_namespaces.push(serde_json::json!({
+                    "name": child.name,
+                    "token": web::namespace_token(&child_segments)?,
+                    "segments": child_segments,
+                }));
+            }
             return Ok(Json(serde_json::json!({
                 "catalog": catalog,
                 "namespace": namespace,
+                "namespaces": child_namespaces,
                 "tables": tables.iter().map(|descriptor| serde_json::json!({
                     "name": descriptor.table.name,
                     "format": descriptor.format,

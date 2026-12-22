@@ -160,6 +160,30 @@ pub(crate) async fn namespaces(
     Ok(result)
 }
 
+/// The provider's direct child namespaces under `segments`. The compiled bundle
+/// declares flat schema owners, so nesting stays absent there; only the live
+/// adapter enumerates children. A protected catalog fails closed through the
+/// caller-token variant.
+pub(crate) async fn child_namespaces(
+    state: &AppState,
+    principal: &Principal,
+    headers: &HeaderMap,
+    id: &str,
+    segments: &[String],
+) -> Result<Vec<aster_core::Namespace>> {
+    crate::require_catalog_metadata(state, principal, id)?;
+    if state.compiled_contracts.is_some() {
+        return Ok(Vec::new());
+    }
+    let token = crate::session_provider_token(state, headers).await;
+    state
+        .catalogs
+        .get(&CatalogId::new(id))
+        .ok_or_else(denied)?
+        .list_child_namespaces_as(segments, token.as_deref())
+        .await
+}
+
 pub(crate) async fn tables(
     state: &AppState,
     principal: &Principal,

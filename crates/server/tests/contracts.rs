@@ -17,7 +17,7 @@ use aster_core::{
     EngineRegistry, Grants, Health, Identity, InMemoryAudit, InMemoryGrants, InMemoryHandshakes,
     InMemoryLlm, InMemorySessions, InMemoryUserState, Namespace, Notebook, NotebookOwners,
     NotebookStore, QueryEngine, QueryRequest, QueryResult, Role, SessionRecord, SessionRegistry,
-    TableRef, TableSchema, UserState, WorkingState,
+    TableDescriptor, TableRef, TableSchema, UserState, WorkingState,
 };
 use aster_server::{app_recorded, AppState, GitNotebookStore};
 use axum::body::Body;
@@ -186,6 +186,8 @@ impl QueryEngine for StubEngine {
 
 struct StubCatalog {
     id: CatalogId,
+    /// A nested stub exposes child namespaces: "sales" has child "sales.eu".
+    nested: bool,
 }
 
 #[async_trait::async_trait]
@@ -203,13 +205,47 @@ impl Catalog for StubCatalog {
     }
 
     async fn list_namespaces(&self) -> aster_core::Result<Vec<Namespace>> {
+        if self.nested {
+            return Ok(vec![Namespace {
+                segments: vec!["sales".into()],
+                name: "sales".into(),
+            }]);
+        }
         Ok(vec![Namespace {
             segments: Vec::new(),
             name: "default".into(),
         }])
     }
 
+    async fn list_child_namespaces(
+        &self,
+        segments: &[String],
+    ) -> aster_core::Result<Vec<Namespace>> {
+        if self.nested && segments.len() == 1 && segments[0] == "sales" {
+            return Ok(vec![Namespace {
+                segments: vec!["sales".into(), "eu".into()],
+                name: "sales.eu".into(),
+            }]);
+        }
+        Ok(Vec::new())
+    }
+
     async fn list_tables(&self, namespace: &str) -> aster_core::Result<Vec<TableRef>> {
+        if self.nested {
+            return Ok(match namespace {
+                "sales" => vec![TableRef {
+                    namespace_segments: vec!["sales".into()],
+                    namespace: "sales".into(),
+                    name: "orders".into(),
+                }],
+                "sales.eu" => vec![TableRef {
+                    namespace_segments: vec!["sales".into(), "eu".into()],
+                    namespace: "sales.eu".into(),
+                    name: "regional_orders".into(),
+                }],
+                _ => vec![],
+            });
+        }
         Ok(match namespace {
             "default" => vec![TableRef {
                 namespace_segments: Vec::new(),
@@ -218,6 +254,28 @@ impl Catalog for StubCatalog {
             }],
             _ => vec![],
         })
+    }
+
+    async fn list_descriptors_qualified_as(
+        &self,
+        segments: &[String],
+        _token: Option<&str>,
+    ) -> aster_core::Result<Vec<TableDescriptor>> {
+        // A nested stub reaches its multi-segment namespaces directly; the flat
+        // stub keeps the default single-component path.
+        if self.nested {
+            let tables = self.list_tables(&segments.join(".")).await?;
+            return Ok(tables
+                .into_iter()
+                .map(|table| TableDescriptor {
+                    table,
+                    format: None,
+                    base_location: None,
+                    schema_available: true,
+                })
+                .collect());
+        }
+        self.list_descriptors_qualified(segments).await
     }
 
     async fn table_schema(&self, table: &TableRef) -> aster_core::Result<TableSchema> {
@@ -337,6 +395,13 @@ struct Contract {
     engine: Option<String>,
     extra_engine: Option<String>,
     extra_bound_catalog: Option<String>,
+    /// A second visible catalog whose namespaces nest (sales -> sales.eu).
+    nested_catalog: Option<String>,
+    /// The catalog the last tree expansion ran against.
+    tree_catalog: Option<String>,
+    /// Namespace display name -> token, remembered across tree expansions so a
+    /// later step can expand a named schema at any depth.
+    catalog_tokens: std::collections::HashMap<String, String>,
     binding_disabled: bool,
     exchanges: Arc<aster_core::InMemoryExchanges>,
     conversations: Arc<aster_core::InMemoryConversations>,
@@ -436,10 +501,18 @@ impl Contract {
                     .clone()
                     .unwrap_or_else(|| "polaris-local".into()),
             ),
+            nested: false,
         }));
         if let Some(extra) = &self.extra_bound_catalog {
             catalogs.register(Arc::new(StubCatalog {
                 id: CatalogId::new(extra.clone()),
+                nested: false,
+            }));
+        }
+        if let Some(nested) = &self.nested_catalog {
+            catalogs.register(Arc::new(StubCatalog {
+                id: CatalogId::new(nested.clone()),
+                nested: true,
             }));
         }
 
@@ -486,6 +559,15 @@ impl Contract {
                 credential: None,
                 protected: false,
             }))
+            .chain(self.nested_catalog.iter().map(|nested| CatalogConfig {
+                id: nested.clone(),
+                kind: "stub".into(),
+                endpoint: "http://catalog.invalid".into(),
+                catalog: None,
+                token: None,
+                credential: None,
+                protected: false,
+            }))
             .collect(),
             catalog_bindings: (!self.binding_disabled)
                 .then_some(CatalogBindingConfig {
@@ -508,6 +590,12 @@ impl Contract {
                             policy: BindingPolicy::Unprotected,
                         }),
                 )
+                .chain(self.nested_catalog.iter().map(|nested| CatalogBindingConfig {
+                    catalog: nested.clone(),
+                    engine: id.clone(),
+                    native_catalog: nested.clone(),
+                    policy: BindingPolicy::Unprotected,
+                }))
                 .collect(),
             default_engine: self.default_engine.as_ref().map(|engine| engine.0.clone()),
             default_catalog: self.default_catalog.clone(),
@@ -2880,6 +2968,24 @@ async fn catalog_given_visible(
     world.catalog = Some(catalog);
 }
 
+#[given(expr = "subject {string} has a nested catalog {string}")]
+async fn catalog_given_nested(world: &mut Contract, _subject: String, catalog: String) {
+    world.nested_catalog = Some(catalog);
+}
+
+/// Remember every namespace display name -> token from a tree response, so a
+/// later step can expand a named schema at any depth.
+fn catalog_remember_tokens(world: &mut Contract, tree: &Value) {
+    let Some(entries) = tree["namespaces"].as_array() else {
+        return;
+    };
+    for entry in entries {
+        if let (Some(name), Some(token)) = (entry["name"].as_str(), entry["token"].as_str()) {
+            world.catalog_tokens.insert(name.to_string(), token.to_string());
+        }
+    }
+}
+
 async fn catalog_get(world: &mut Contract, path: &str) {
     let request = caller("GET", path, Some("alice"), "editor", None);
     world.send(request).await;
@@ -3008,6 +3114,8 @@ async fn catalog_when_expand_catalog(world: &mut Contract, catalog: String) {
         .and_then(|entries| entries.first())
         .and_then(|entry| entry["token"].as_str())
         .map(str::to_string);
+    catalog_remember_tokens(world, &tree);
+    world.tree_catalog = Some(catalog);
     world.catalog_tree = Some(tree);
 }
 
@@ -3025,17 +3133,40 @@ async fn catalog_then_schema(world: &mut Contract, schema: String) {
 }
 
 #[when(expr = "Alice expands schema {string}")]
-async fn catalog_when_expand_schema(world: &mut Contract, _schema: String) {
-    let token = world
-        .catalog_namespace_token
+async fn catalog_when_expand_schema(world: &mut Contract, schema: String) {
+    let catalog = world
+        .tree_catalog
         .clone()
-        .expect("namespace token");
+        .or_else(|| world.catalog.clone())
+        .unwrap_or_else(|| "polaris-local".into());
+    let token = if let Some(token) = world.catalog_tokens.get(&schema) {
+        token.clone()
+    } else {
+        world
+            .catalog_namespace_token
+            .clone()
+            .expect("namespace token")
+    };
     catalog_get(
         world,
-        &format!("/api/catalog/tree?catalog=polaris-local&namespace={token}"),
+        &format!("/api/catalog/tree?catalog={catalog}&namespace={token}"),
     )
     .await;
-    world.catalog_tree = world.json.clone();
+    let tree = world.json.clone().expect("tree");
+    catalog_remember_tokens(world, &tree);
+    world.catalog_tree = Some(tree);
+}
+
+#[then("the tree lists no child namespaces")]
+async fn catalog_then_no_children(world: &mut Contract) {
+    let tree = world.catalog_tree.clone().expect("tree");
+    assert!(
+        tree["namespaces"]
+            .as_array()
+            .expect("namespaces")
+            .is_empty(),
+        "{tree}"
+    );
 }
 
 #[when("Alice opens the catalog search index")]
