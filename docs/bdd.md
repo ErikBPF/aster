@@ -54,6 +54,23 @@ Each parent is an executable example in the server harness. The server is where 
 | [Ask for help](../crates/server/features/journey-assistance.feature) | [Core contract selection](../crates/core/features/data-contracts.feature) | Server → catalog admission → captured helper request. The visible schema arrives and the hidden catalog receives no request. | Model quality and external endpoint availability require separate evaluation. |
 | [Reach the service](../crates/server/features/journey-service.feature) | [Core session lifecycle](../crates/core/src/session-state.feature) | Mounted router → public health and private catalog login redirect. | Real gateway, controller reconciliation and identity-provider behavior need their own tests. |
 
+## Terraform-managed access
+
+Aster reads the policy file at startup. Current group membership controls what each caller can see and do. Follow the same decision across these boundaries.
+
+| Boundary | What to verify |
+|---|---|
+| [Startup](../crates/server/src/managed-access-startup.feature) | A missing file ends startup. A valid file allows readiness without the shared model registry or team Git. |
+| [Admin and User](../crates/server/src/terraform-access.feature) | Inspect a read-only revision as Admin. Verify filtered choices as User, including direct requests and a conflicting grant in disposable PostgreSQL. |
+| [Compute](../crates/server/src/managed-access-compute.feature) | Keep catalog and target pairs together. An outage or unprotected binding blocks dispatch. Preferences and audit survive policy changes. |
+| [Personal helpers](../crates/server/src/managed-access-helpers.feature) | Capture an allowed chat. Refuse a different endpoint, SQL generation and compute without the corresponding grants. |
+| [Revocation](../crates/server/src/managed-access-replacement.feature) | Retain the session and private stores across router replacement. Retry saved choices and confirm a pending action after revocation. |
+| [Trino](../crates/server/tests/managed-access-trino.feature) | Use the [live route test](../crates/server/tests/trino_policy_live.rs) to verify the engine denies a fully qualified payroll read through the permitted sales catalog. |
+
+Run `cargo test --workspace --test contracts -- --tags @managed-access` in the project shell for the 14 local scenarios. The startup process and the in-process requests share policy bytes. The latter use verified session fixtures and a substitute identity provider. The [browser check](../tests/access-compute-browser.py) exercises the picker against controlled responses.
+
+Run `just trino-data-policy-validation` separately for the fifteenth scenario. The [fixture](../tests/trino-data-policy.py) owns its containers and disposable credentials. It checks a permitted payroll read as the fixture administrator before testing Alice's denial. The managed router uses sales on east with polaris as the native catalog. Both REST and Connect must return permitted Iceberg rows and deny the cross-catalog query without returning payroll rows.
+
 ## From a change request to a failing example
 
 Suppose an editor knows the name of a compute target absent from their picker.

@@ -1,5 +1,5 @@
 //! Server behavior contracts. Most requests use the in-process router.
-//! Fixtures include temporary Git
+//! Startup checks run the server binary. Other fixtures include temporary Git
 //! repositories, loopback HTTP services, Chromium and disposable PostgreSQL.
 
 use std::fmt;
@@ -22,6 +22,19 @@ use axum::Router;
 use cucumber::{given, then, when, World};
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+#[path = "support/backend_identity.rs"]
+mod backend_identity;
+#[path = "support/managed_admin.rs"]
+mod managed_admin;
+#[path = "support/managed_compute_steps.rs"]
+mod managed_compute;
+#[path = "support/managed_helpers.rs"]
+mod managed_helpers;
+#[path = "support/managed_replacement.rs"]
+mod managed_replacement;
+#[path = "support/managed_startup.rs"]
+mod managed_startup;
 
 #[path = "support/catalog_assets.rs"]
 mod catalog_assets;
@@ -385,6 +398,11 @@ impl SessionRegistry for FailingSessions {
 
 #[derive(Default, World)]
 struct Contract {
+    managed_admin: managed_admin::Fixture,
+    managed_compute: managed_compute::Fixture,
+    managed_helper: Option<managed_helpers::Helper>,
+    replacement: Option<managed_replacement::Replacement>,
+    startup: Option<managed_startup::Startup>,
     oidc: oidc_browser::Browser,
     assistance: Option<Assistance>,
     /// Executions of the stub engine, observable across steps.

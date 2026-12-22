@@ -121,20 +121,28 @@ the chart exposes `server.catalogAssetsDir` for this.
 
 `ASTER_CATALOG_BINDINGS` takes comma-separated
 `browse_catalog_id;engine_id;native_sql_catalog;unprotected|protected` entries.
-The policy field is mandatory. `unprotected` permits only explicit disposable
-development bindings. `protected` refuses metadata access; query execution
-requires an explicitly configured authenticated engine adapter. A REST query or
-`RunQuery` RPC may pass `catalog_context` for the browse ID; the older `catalog`
-field remains the native SQL alias and must agree with the binding. Without an
-explicit context, Aster infers only a unique configured match. A missing or
-ambiguous binding refuses execution. `/api/engines?catalog_context=ID` and the
-`ListEngines` RPC return only bound and granted unprotected engines; protected
-choices remain hidden until their per-user visibility path exists. Spark receives no
-per-request catalog setting; its SQL must use the configured qualified alias.
-A verified session can run protected Trino only when that engine has a
-token-file/CA-file delegation configuration and Trino authenticates the token,
-permits bounded impersonation and enforces table policy. Without that
-configuration Trino refuses; protected Spark still refuses.
+The policy field is mandatory. Use `unprotected` only for disposable development.
+A REST query or `RunQuery` RPC can pass `catalog_context` for the browse ID.
+The older `catalog` field names the native SQL alias and must agree with the
+binding. Missing or ambiguous bindings refuse execution.
+
+With **Terraform-managed access**, current group membership determines metadata
+visibility. Both `/api/engines?catalog_context=ID` and `ListEngines` filter
+protected targets by the complete catalog and engine pair. A grant for sales
+on east and another for research on west cannot authorize sales on west.
+[Router examples](../crates/server/src/managed-access-compute.feature) cover
+that choice and direct execution. [Startup validation](../crates/server/src/access.rs)
+requires a protected Trino binding with delegation configured for each granted
+pair. Trino authenticates the delegated or passed-through token and enforces
+table permissions, including fully qualified names. Run
+`just trino-data-policy-validation` for the disposable engine and router test.
+
+With **legacy grants**, protected choices are hidden by default. The
+`ASTER_ALLOW_PROTECTED_METADATA=1` override affects metadata and discovery.
+Execution still requires a grant and the protected adapter must authenticate the
+caller. Protected Spark queries are refused. Spark receives no per-request
+catalog setting, so its SQL must use the configured qualified alias.
+
 Unbound catalogs are hidden from guarded browsing. With no bindings, the current
 coarse guard also hides legacy loaded contracts from contract pages and unselected AI.
 This is not whole-contract team authorization. S1 applies the global metadata

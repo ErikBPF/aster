@@ -122,12 +122,16 @@ def generate_trino_config(work, values):
         "impersonation": [{"original_user": "^aster_service$",
                            "new_user": "fixture_admin|alice|bob", "allow": True}],
         "catalogs": [
-            {"user": "^fixture_admin$", "catalog": "^(polaris|tpch)$", "allow": "all"},
+            {"user": "^fixture_admin$", "catalog": "^(polaris|tpch|payroll)$", "allow": "all"},
             {"user": "^(alice|bob)$", "catalog": "^polaris$", "allow": "read-only"},
         ],
         "schemas": [{"user": "^fixture_admin$", "catalog": "^polaris$",
-                     "schema": "^sales$", "owner": True}],
+                     "schema": "^sales$", "owner": True},
+                    {"user": "^fixture_admin$", "catalog": "^payroll$",
+                     "schema": "^hr$", "owner": True}],
         "tables": [
+            {"user": "^fixture_admin$", "catalog": "^payroll$", "schema": "^hr$",
+             "privileges": ["SELECT", "INSERT", "OWNERSHIP"]},
             {"user": "^fixture_admin$", "catalog": "^polaris$", "schema": "^sales$",
              "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]},
             {"user": "^fixture_admin$", "catalog": "^tpch$", "schema": "^tiny$",
@@ -141,6 +145,7 @@ def generate_trino_config(work, values):
         ],
     }
     write(config / "rules.json", json.dumps(rules))
+    write(catalog / "payroll.properties", "connector.name=memory\n")
     write(catalog / "tpch.properties", "connector.name=tpch\n")
     write(catalog / "polaris.properties", "\n".join((
         "connector.name=iceberg",
@@ -431,6 +436,16 @@ def main():
                                 "SELECT id, label FROM polaris.sales.orders", "Access Denied")
             expect_query_denied(trino, context, service_token, "bob",
                                 "SELECT id FROM polaris.sales.storage_probe", "S3")
+            # Verify the forbidden table really exists and has a row before
+            # accepting an authorization error from the restricted session.
+            trino_query(trino, context, service_token, "fixture_admin", "CREATE SCHEMA payroll.hr")
+            trino_query(trino, context, service_token, "fixture_admin",
+                        "CREATE TABLE payroll.hr.salaries AS SELECT 'salary-control' AS marker")
+            payroll = "SELECT * FROM payroll.hr.salaries"
+            if trino_query(trino, context, service_token, "fixture_admin", payroll) != [["salary-control"]]:
+                raise AssertionError("missing payroll positive control")
+            expect_query_denied(trino, context, service_token, "alice", payroll, "Access Denied")
+            print("PAYROLL_DENIAL_OK", flush=True)
             qualified = "SELECT * FROM tpch.tiny.orders LIMIT 1"
             if len(trino_query(trino, context, service_token, "fixture_admin", qualified)) != 1:
                 raise AssertionError("missing cross-catalog positive control")

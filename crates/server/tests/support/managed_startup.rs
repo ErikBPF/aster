@@ -1,0 +1,185 @@
+use super::{
+    ai_context_boundary::{capture, state, Capture, SEND},
+    backend_identity::managed_call,
+    managed_compute::{verified_session, Membership},
+    Contract,
+};
+use aster_core::InMemorySecrets;
+use axum::{
+    body::{to_bytes, Body},
+    http::{Request, StatusCode},
+    Router,
+};
+use cucumber::{given, then, when};
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+use tokio::process::Command;
+use tower::ServiceExt;
+
+const ADMIN: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const USER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+pub(super) struct Startup {
+    dir: tempfile::TempDir,
+    server: Command,
+    helper: Option<Capture>,
+}
+
+impl Startup {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = Command::new(env!("CARGO_BIN_EXE_aster-server"));
+        server
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", dir.path())
+            .env("ASTER_NOTEBOOK_DIR", dir.path().join("notebooks"))
+            .env("ASTER_BIND", "127.0.0.1:0")
+            .env("ASTER_METRICS_BIND", "")
+            .env("ASTER_ACCESS_POLICY_FILE", dir.path().join("policy.json"))
+            .kill_on_drop(true);
+        Self {
+            dir,
+            server,
+            helper: None,
+        }
+    }
+
+    // The separate process proves readiness. Drive the router with the same
+    // policy bytes and synthetic verified identities, without a live IdP.
+    async fn session(&self, group: &str) -> (Router, String) {
+        let mut app = state(self.helper.as_ref().unwrap()).await;
+        app.dev_login = false;
+        let policy = std::fs::read(self.dir.path().join("policy.json")).unwrap();
+        app.access = Some(Arc::new(serde_json::from_slice(&policy).unwrap()));
+        app.current_identity = Some(Arc::new(Membership {
+            groups: vec![group.into()],
+            ..Default::default()
+        }));
+        let secrets = InMemorySecrets::new();
+        secrets.set("ASTER_AI_TOKEN_SUMMARY", "fixture");
+        app.secrets = Arc::new(secrets);
+        assert!(app.shared_models.is_none() && app.team_git_targets.is_none());
+        let sid = verified_session(app.sessions.as_ref(), "alice", vec![]).await;
+        (aster_server::app(Arc::new(app)), sid)
+    }
+}
+
+#[given("legacy grants exist and the required policy file is missing")]
+fn missing_policy(world: &mut Contract) {
+    let mut f = Startup::new();
+    f.server.env("ASTER_GRANTS", "alice:trino-local").env(
+        "ASTER_CATALOG_BINDINGS",
+        "polaris;trino-local;polaris;unprotected",
+    );
+    world.startup = Some(f);
+}
+
+#[when("Aster starts")]
+async fn start(world: &mut Contract) {
+    let server = &mut world.startup.as_mut().unwrap().server;
+    let output = tokio::time::timeout(Duration::from_secs(10), server.output())
+        .await
+        .expect("Aster kept running without its required policy")
+        .unwrap();
+    assert!(!output.status.success());
+    world.body = String::from_utf8(output.stderr).unwrap();
+}
+
+#[then("it does not become ready to serve protected requests")]
+fn refused(world: &mut Contract) {
+    assert!(
+        world.body.contains("cannot read access policy"),
+        "{}",
+        world.body
+    );
+}
+
+#[given(r#"OIDC and current group lookup are configured with valid Terraform policy "r8""#)]
+async fn configured(world: &mut Contract) {
+    let mut f = Startup::new();
+    let helper = capture().await;
+    let policy = json!({
+        "version":1,"revision":"r8",
+        "groups":{
+            (ADMIN):{"profile":"admin","catalogs":[],"compute":[],"ai":[]},
+            (USER):{"profile":"user","catalogs":[],"compute":[],"ai":[{"model":"summary","action":"chat"}]}
+        },
+        "models":{"summary":{"model":"fixture","base_url":helper.origin,"token_env":"ASTER_AI_TOKEN_SUMMARY"}}
+    });
+    std::fs::write(f.dir.path().join("policy.json"), policy.to_string()).unwrap();
+    f.helper = Some(helper);
+    f.server
+        .env("ASTER_OIDC_ISSUER", "https://id.example.invalid/")
+        .env("ASTER_IDP_USER_UUID_CLAIM", "uuid")
+        .env("ASTER_AUTHENTIK_API_ORIGIN", "https://id.example.invalid/")
+        .env("ASTER_AUTHENTIK_READ_TOKEN", "fixture")
+        .env("ASTER_AI_TOKEN_SUMMARY", "fixture");
+    world.startup = Some(f);
+}
+
+#[given("the legacy shared model registry and team Git are disabled")]
+fn disabled(world: &mut Contract) {
+    world
+        .startup
+        .as_mut()
+        .unwrap()
+        .server
+        .env("ASTER_TEAM_GIT_ENABLED", "0")
+        .env("ASTER_SHARED_MODELS_ENABLED", "0");
+}
+
+#[when("Aster starts with healthy runtime stores")]
+async fn ready(world: &mut Contract) {
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut child = world
+        .startup
+        .as_mut()
+        .unwrap()
+        .server
+        .env("ASTER_BIND", addr.to_string())
+        .spawn()
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(child.try_wait().unwrap().is_none(), "startup failed");
+            if let Ok(response) = client.get(format!("http://{addr}/readyz")).send().await {
+                assert_eq!(response.status(), StatusCode::OK);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("readiness timeout");
+    child.kill().await.unwrap();
+}
+
+#[then(r#"an Admin can inspect "r8""#)]
+async fn inspect(world: &mut Contract) {
+    let (app, sid) = world.startup.as_ref().unwrap().session(ADMIN).await;
+    let request = Request::get("/admin")
+        .header("cookie", format!("aster_session={sid}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    assert!(std::str::from_utf8(&html)
+        .unwrap()
+        .contains("Active revision <code>r8</code>"));
+}
+
+#[then("a User with an approved shared chat grant can chat without a database registration")]
+async fn registered_by_policy(world: &mut Contract) {
+    let f = world.startup.as_ref().unwrap();
+    let (app, sid) = f.session(USER).await;
+    let body = json!({"notebook":"base","helper":"shared/summary","prompt":"hello","expectedRevision":"0"});
+    let (status, result) = managed_call(&app, &sid, SEND, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(f.helper.as_ref().unwrap().seen.lock().unwrap().len(), 1);
+}
