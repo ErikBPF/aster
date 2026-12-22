@@ -3239,6 +3239,31 @@ async fn catalog_then_table_detail(world: &mut Contract, table: String) {
     );
 }
 
+#[when(expr = "Alice selects catalog {string} schema {string}")]
+async fn catalog_when_select_schema(world: &mut Contract, catalog: String, schema: String) {
+    let token = world
+        .catalog_tokens
+        .get(&schema)
+        .cloned()
+        .expect("namespace token");
+    catalog_get(
+        world,
+        &format!("/api/catalog/detail?catalog={catalog}&namespace={token}"),
+    )
+    .await;
+    world.catalog_detail = world.json.clone();
+}
+
+#[then(expr = "the detail names namespace {string}")]
+async fn catalog_then_namespace_detail(world: &mut Contract, namespace: String) {
+    let detail = world.catalog_detail.clone().expect("detail");
+    assert_eq!(
+        detail["details"]["namespace"].as_str(),
+        Some(namespace.as_str()),
+        "{detail}"
+    );
+}
+
 #[then("the detail lists the observed columns")]
 async fn catalog_then_columns(world: &mut Contract) {
     let detail = world.catalog_detail.clone().expect("detail");

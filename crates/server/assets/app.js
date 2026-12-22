@@ -2903,10 +2903,8 @@ if (catalogPage) {
       const match = Array.from(container.querySelector('.tree-children').children)
         .find((node) => node.classList.contains('schema-node') && sameSegments(namespaceSegments(node.dataset.token), prefix));
       if (!match) return;
-      if (depth < segments.length) {
-        await expandNamespace(match, catalog, match.dataset.token);
-        container = match;
-      }
+      await expandNamespace(match, catalog, match.dataset.token);
+      container = match;
     }
   }
 

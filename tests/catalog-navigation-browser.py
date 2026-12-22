@@ -151,15 +151,24 @@ with sync_playwright() as p:
         expect(page.locator('.table-node')).to_have_count(2)
         expect(page.get_by_role('button', name='regional_orders', exact=True)).to_be_visible()
 
+    def flat_deep_link():
+        page.goto('http://aster.test/catalog?catalog=lake&namespace=sales&table=orders')
+        page.evaluate(FIXTURE)
+        page.add_script_tag(content=(ROOT / 'crates/server/assets/app.js').read_text())
+        expect(page.locator('.schema-node[data-name="sales"]')).to_be_visible()
+        expect(page.get_by_role('button', name='orders', exact=True)).to_be_visible()
+        expect(page.locator('#catalog-detail h1')).to_contain_text('orders')
+
     def nested_deep_link():
         page.goto('http://aster.test/catalog?catalog=lake&namespace=' + NESTED_NAMESPACE + '&table=regional_orders')
         page.evaluate(FIXTURE)
         page.evaluate('catalogFixture.nested = true')
         page.add_script_tag(content=(ROOT / 'crates/server/assets/app.js').read_text())
         expect(page.locator('.schema-node[data-name="sales.eu"]')).to_be_visible()
+        expect(page.get_by_role('button', name='regional_orders', exact=True)).to_be_visible()
         expect(page.locator('#catalog-detail h1')).to_contain_text('regional_orders')
 
-    for check in (disclosure, retry, pending_disclosure, stale_error, stale_history, save_navigation, save_failure, nested_expansion, nested_deep_link):
+    for check in (disclosure, retry, pending_disclosure, stale_error, stale_history, save_navigation, save_failure, nested_expansion, flat_deep_link, nested_deep_link):
         try:
             check()
             print('PASS', check.__name__)
@@ -168,4 +177,4 @@ with sync_playwright() as p:
             print('FAIL', check.__name__, str(error).splitlines()[0])
     browser.close()
     assert not failures, 'Failed catalog checks: ' + ', '.join(failures)
-print('catalog-navigation-browser OK: 9 flows')
+print('catalog-navigation-browser OK: 10 flows')

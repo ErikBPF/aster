@@ -81,10 +81,12 @@ An adapter that cannot nest returns no children, so a flat catalog keeps its
 two-level browse. A protected catalog lists children with the caller's provider
 token and refuses when it is absent, exactly as it does for the namespace list.
 
-The `all=true` tree enumerates namespaces recursively, bounded to 256
-namespaces per catalog and 8 levels. The browser search index and AI context
-read this tree, so the bound caps their size: a catalog wider or deeper than
-the bound yields a truncated tree rather than an unbounded response.
+The `all=true` tree enumerates namespaces recursively, bounded to 4096
+namespaces per catalog and 8 levels. The browser search index reads this tree,
+so the bound caps its size: a catalog wider or deeper than the bound yields a
+truncated tree rather than an unbounded response. The namespace ceiling matches
+the descriptor ceiling used for one namespace, so a flat catalog the adapter
+can enumerate is unchanged.
 
 Docs are Markdown files in a separate local Git checkout configured by
 `ASTER_CATALOG_ASSETS_DIR`. The layout is

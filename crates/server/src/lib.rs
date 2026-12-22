@@ -1898,18 +1898,29 @@ async fn require_entity_visible(
     match entity {
         crate::catalog_assets::Entity::Catalog { .. } => Ok(()),
         crate::catalog_assets::Entity::Schema { namespace, .. } => {
-            let available =
-                catalog_inventory::namespaces(state, principal, headers, catalog).await?;
-            if available.iter().any(|entry| {
-                aster_core::catalog::namespace_segments(&entry.name, &entry.segments)
-                    .is_ok_and(|segments| segments == *namespace)
-            }) {
-                Ok(())
-            } else {
-                Err(CoreError::Unauthorized(
-                    "catalog entity is not available".into(),
-                ))
+            let contains = |entries: &[aster_core::Namespace]| {
+                entries.iter().any(|entry| {
+                    aster_core::catalog::namespace_segments(&entry.name, &entry.segments)
+                        .is_ok_and(|segments| segments == *namespace)
+                })
+            };
+            let top = catalog_inventory::namespaces(state, principal, headers, catalog).await?;
+            if contains(&top) {
+                return Ok(());
             }
+            // A nested namespace is the direct child of its parent namespace.
+            if namespace.len() > 1 {
+                let parent = &namespace[..namespace.len() - 1];
+                let children =
+                    catalog_inventory::child_namespaces(state, principal, headers, catalog, parent)
+                        .await?;
+                if contains(&children) {
+                    return Ok(());
+                }
+            }
+            Err(CoreError::Unauthorized(
+                "catalog entity is not available".into(),
+            ))
         }
         crate::catalog_assets::Entity::Table {
             namespace, table, ..
@@ -1955,11 +1966,13 @@ fn names_table(sql: &str, table: &str) -> bool {
 }
 
 /// Bound on the recursive `all=true` catalog tree. The response feeds the
-/// browser search index and AI context, so it must stay finite: at most
+/// browser search index, so it must stay finite: at most
 /// `ALL_TREE_MAX_NAMESPACES` namespaces per catalog, expanding at most
-/// `ALL_TREE_MAX_DEPTH` levels below the root.
+/// `ALL_TREE_MAX_DEPTH` levels below the root. The namespace ceiling matches
+/// the descriptor ceiling used for one namespace elsewhere, so a flat catalog
+/// the adapter can enumerate stays unchanged.
 const ALL_TREE_MAX_DEPTH: usize = 8;
-const ALL_TREE_MAX_NAMESPACES: usize = 256;
+const ALL_TREE_MAX_NAMESPACES: usize = 4096;
 
 /// Breadth-first namespace walk for the bounded `all=true` tree. Each entry
 /// carries its own tables. A flat catalog yields exactly its top-level list,

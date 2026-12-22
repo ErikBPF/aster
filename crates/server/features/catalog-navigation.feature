@@ -42,6 +42,13 @@ Feature: Navigable catalog workspace
     When Alice opens the catalog search index
     Then the search index includes table "orders"
 
+  Scenario: A nested namespace detail is visible
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice expands catalog "polaris-nested"
+    And Alice expands schema "sales"
+    When Alice selects catalog "polaris-nested" schema "sales.eu"
+    Then the detail names namespace "sales.eu"
+
   Scenario: Search index contains tables in nested namespaces
     Given subject "alice" has a nested catalog "polaris-nested"
     When Alice opens the catalog search index
