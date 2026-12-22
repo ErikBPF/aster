@@ -78,26 +78,36 @@ step_contains() {
   ' .github/workflows/test.yml
 }
 
-# The save must require the default branch. `!=` would read as "mentions the
-# default branch" to a loose grep while letting every pull request seed a
-# multi-gigabyte branch-scoped entry and leaving the default branch never to
-# seed the shared one.
+# The save condition must be the whole conjunction. A substring test is not
+# enough: rewriting the final `&&` as `||` keeps the default-branch clause while
+# making a cache miss sufficient on its own, so a pull request would write a
+# multi-gigabyte branch-scoped entry and the shared cache would thrash. Whitespace
+# is normalised, the expression is not.
 save_requires_default_branch() {
-  awk -v want="Save target cache" '
+  local actual expected
+  actual=$(awk -v want="Save target cache" '
     $0 ~ "^      - name: " want "$" { inside = 1; next }
     inside && /^      - name:/ { exit }
     inside && /^ *if:/ {
-      if ($0 ~ /github\.ref == .refs\/heads\/main./ && $0 !~ /github\.ref != /) found = 1
+      line = $0
+      sub(/^ *if: */, "", line)
+      gsub(/[[:space:]]+/, " ", line)
+      sub(/ $/, "", line)
+      print line
       exit
     }
-    END { exit found ? 0 : 1 }
-  ' .github/workflows/test.yml
+  ' .github/workflows/test.yml)
+  expected="always() && github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'"
+  [ "$actual" = "$expected" ]
 }
 
 check "the test workflow restores the compiled target" \
   step_contains "Restore target cache" "path: target/debug"
 check "the test workflow saves the compiled target" \
   step_contains "Save target cache" "path: target/debug"
+# The condition must be the whole conjunction: a substring test lets a rewritten
+# `&&`/`||` keep the clause while making a cache miss sufficient on a pull
+# request, which is the thrash the condition exists to prevent.
 check "the compiled target is saved by the default branch only" \
   save_requires_default_branch
 check "the test workflow installs the browser the S7 contract drives" \
