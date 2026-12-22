@@ -80,6 +80,12 @@ pub trait Catalog: Send + Sync {
     fn kind(&self) -> &str;
     async fn health(&self) -> Health;
     async fn list_namespaces(&self) -> Result<Vec<Namespace>>;
+    /// The namespaces directly under `segments`, for a catalog whose namespaces
+    /// nest. An adapter without nesting keeps this default and returns no
+    /// children, so its browse behaviour is unchanged.
+    async fn list_child_namespaces(&self, _segments: &[String]) -> Result<Vec<Namespace>> {
+        Ok(Vec::new())
+    }
     async fn list_tables(&self, namespace: &str) -> Result<Vec<TableRef>>;
     async fn list_tables_qualified(&self, segments: &[String]) -> Result<Vec<TableRef>> {
         self.list_tables(&legacy_namespace(segments)?).await
@@ -114,6 +120,15 @@ pub trait Catalog: Send + Sync {
     /// behavior for catalogs that carry no server credential concept.
     async fn list_namespaces_as(&self, _token: Option<&str>) -> Result<Vec<Namespace>> {
         self.list_namespaces().await
+    }
+    /// Browse child namespaces as the caller. A protected catalog must refuse
+    /// here when the token is absent, exactly as `list_namespaces_as` does.
+    async fn list_child_namespaces_as(
+        &self,
+        segments: &[String],
+        _token: Option<&str>,
+    ) -> Result<Vec<Namespace>> {
+        self.list_child_namespaces(segments).await
     }
     async fn list_descriptors_qualified_as(
         &self,

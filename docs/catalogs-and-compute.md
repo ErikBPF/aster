@@ -65,10 +65,30 @@ and the [execution receipt](plans/odcs-ai-catalog-rv.md) govern this candidate.
 
 ## Catalog navigation and Git-backed docs
 
-`/catalog` is a lateral catalog tree: visible catalogs expand to schemas and
-schemas expand to tables. The selected entity opens a detail pane with
+`/catalog` is a lateral catalog tree. Visible catalogs expand to their
+top-level namespaces; a namespace expands to its child namespaces and its
+tables, so a table is listed at the leaf at any depth. This replaces the
+earlier one-level assumption that a catalog has flat schemas. A namespace with
+no child namespaces and no tables shows an empty state instead of a dead
+toggle. The selected entity opens a detail pane with
 **Details**, **Docs**, **History** and **Permissions** tabs. Existing
 `/catalog/{id}/{namespace}/{table}` links and `/catalog/physical` keep working.
+
+Child namespaces come from the adapter. Polaris uses the Iceberg REST
+`GET /namespaces?parent=` query and joins the parent parts with the namespace
+separator `0x1F`; without a `parent` the API returns top-level namespaces only.
+An adapter that cannot nest returns no children, so a flat catalog keeps its
+two-level browse. A protected catalog lists children with the caller's provider
+token and refuses when it is absent, exactly as it does for the namespace list.
+
+The `all=true` tree enumerates namespaces recursively, bounded to 4096
+namespaces per catalog and eight levels of child expansion below the top level:
+the top level is listed and each expansion lists the next, so nine namespace
+levels in total and a table nine namespaces deep is still searchable. The
+browser search index reads this tree, so the bound caps its size: a catalog
+wider or deeper than the bound yields a truncated tree rather than an unbounded
+response. The namespace ceiling matches the descriptor ceiling used for one
+namespace, so a flat catalog the adapter can enumerate is unchanged.
 
 Docs are Markdown files in a separate local Git checkout configured by
 `ASTER_CATALOG_ASSETS_DIR`. The layout is

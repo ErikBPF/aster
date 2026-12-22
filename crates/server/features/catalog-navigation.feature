@@ -17,9 +17,51 @@ Feature: Navigable catalog workspace
     When Alice expands schema "default"
     Then the tree lists table "orders"
 
+  Scenario: A namespace expands into its child namespaces and its tables
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice opens the catalog tree
+    Then the tree lists catalog "polaris-nested"
+    When Alice expands catalog "polaris-nested"
+    Then the tree lists schema "sales"
+    When Alice expands schema "sales"
+    Then the tree lists schema "sales.eu"
+    And the tree lists table "orders"
+    When Alice expands schema "sales.eu"
+    Then the tree lists table "regional_orders"
+
+  Scenario: A leaf namespace has no child namespaces
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice opens the catalog tree
+    And Alice expands catalog "polaris-nested"
+    And Alice expands schema "sales"
+    And Alice expands schema "sales.eu"
+    Then the tree lists no child namespaces
+    And the tree lists table "regional_orders"
+
   Scenario: Search index contains nested tables
     When Alice opens the catalog search index
     Then the search index includes table "orders"
+
+  Scenario: A nested namespace detail is visible
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice expands catalog "polaris-nested"
+    And Alice expands schema "sales"
+    When Alice selects catalog "polaris-nested" schema "sales.eu"
+    Then the detail names namespace "sales.eu"
+
+  Scenario: Search index contains tables in nested namespaces
+    Given subject "alice" has a nested catalog "polaris-nested"
+    When Alice opens the catalog search index
+    Then the search index includes table "regional_orders"
+
+  Scenario: The recursive index stops at the documented depth
+    # The all=true tree feeds the browser search index, so it documents a depth
+    # boundary: the top level plus eight expansions. Level nine is listed and
+    # its children are never requested.
+    Given subject "alice" has a catalog "polaris-deep" nested 12 levels deep
+    When Alice opens the catalog search index
+    Then the search index includes namespace "n1.n2.n3.n4.n5.n6.n7.n8.n9"
+    And no child namespace listing was requested for level 9
 
   Scenario: A table detail shows metadata and effective permissions
     When Alice selects catalog "polaris-local" schema "default" table "orders"
