@@ -2026,7 +2026,7 @@ async fn catalog_tree_all(
                 "token": token,
                 "tables": tables,
             }));
-            if depth < ALL_TREE_MAX_DEPTH {
+            if depth + 1 < ALL_TREE_MAX_DEPTH {
                 queue.push_back((segments, depth + 1));
             }
         }
