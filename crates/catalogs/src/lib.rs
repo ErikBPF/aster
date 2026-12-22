@@ -414,7 +414,12 @@ impl PolarisCatalog {
         let mut seen = HashSet::new();
         let mut children = Vec::new();
         for item in self
-            .pages("namespaces", "namespaces", &[("parent", separator.as_str())], budget)
+            .pages(
+                "namespaces",
+                "namespaces",
+                &[("parent", separator.as_str())],
+                budget,
+            )
             .await?
         {
             let segments = parse_namespace(item)?;
@@ -1472,8 +1477,7 @@ fn opaque_namespace(segments: &[String]) -> Result<&str> {
 
 /// One Iceberg REST namespace listing item, validated as a segment array.
 fn parse_namespace(item: serde_json::Value) -> Result<Vec<String>> {
-    let segments: Vec<String> =
-        serde_json::from_value(item).map_err(|_| invalid("namespace"))?;
+    let segments: Vec<String> = serde_json::from_value(item).map_err(|_| invalid("namespace"))?;
     aster_core::catalog::namespace_segments("", &segments)?;
     Ok(segments)
 }

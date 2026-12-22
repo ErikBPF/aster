@@ -590,12 +590,16 @@ impl Contract {
                             policy: BindingPolicy::Unprotected,
                         }),
                 )
-                .chain(self.nested_catalog.iter().map(|nested| CatalogBindingConfig {
-                    catalog: nested.clone(),
-                    engine: id.clone(),
-                    native_catalog: nested.clone(),
-                    policy: BindingPolicy::Unprotected,
-                }))
+                .chain(
+                    self.nested_catalog
+                        .iter()
+                        .map(|nested| CatalogBindingConfig {
+                            catalog: nested.clone(),
+                            engine: id.clone(),
+                            native_catalog: nested.clone(),
+                            policy: BindingPolicy::Unprotected,
+                        }),
+                )
                 .collect(),
             default_engine: self.default_engine.as_ref().map(|engine| engine.0.clone()),
             default_catalog: self.default_catalog.clone(),
@@ -2981,7 +2985,9 @@ fn catalog_remember_tokens(world: &mut Contract, tree: &Value) {
     };
     for entry in entries {
         if let (Some(name), Some(token)) = (entry["name"].as_str(), entry["token"].as_str()) {
-            world.catalog_tokens.insert(name.to_string(), token.to_string());
+            world
+                .catalog_tokens
+                .insert(name.to_string(), token.to_string());
         }
     }
 }

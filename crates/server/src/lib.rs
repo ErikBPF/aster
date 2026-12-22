@@ -2054,9 +2054,10 @@ async fn catalog_tree(
             let segments = web::decode_namespace(namespace)?;
             let tables =
                 catalog_inventory::tables(&state, &principal, &headers, catalog, &segments).await?;
-            let children =
-                catalog_inventory::child_namespaces(&state, &principal, &headers, catalog, &segments)
-                    .await?;
+            let children = catalog_inventory::child_namespaces(
+                &state, &principal, &headers, catalog, &segments,
+            )
+            .await?;
             let mut child_namespaces = Vec::new();
             for child in children {
                 let child_segments =
