@@ -4,11 +4,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
+NESTED_NAMESPACE = '~WyJzYWxlcyIsImV1Il0'
 HTML = '''<button id="catalog-menu"></button><div id="catalog-page" data-docs="enabled">
 <aside id="catalog-rail"><input id="catalog-search"><div id="catalog-search-results" hidden></div>
 <div id="catalog-tree"></div><p id="catalog-nav-status"></p></aside><div id="catalog-detail"></div></div>'''
 FIXTURE = r'''
-window.catalogFixture = {pending: {}, failTree: false, holdDetail: false, holdHistory: false};
+window.catalogFixture = {pending: {}, failTree: false, holdDetail: false, holdHistory: false, nested: false};
 window.fetch = async (input, options = {}) => {
   const url = new URL(input, location.origin), q = url.searchParams, f = window.catalogFixture;
   const response = (value, status = 200) => new Response(JSON.stringify(value), {status});
@@ -20,7 +21,10 @@ window.fetch = async (input, options = {}) => {
     if (!q.has('catalog')) return response({catalogs: [{id: 'lake', kind: 'mock'}]});
     if (f.holdTree) { f.treeCalls = (f.treeCalls || 0) + 1; return new Promise(resolve => { f.pending.tree = () => resolve(response({namespaces: [{name: 'sales', token: 'sales'}]})); }); }
     if (f.failTree) { f.failTree = false; return response({error: 'Temporary discovery failure'}, 503); }
-    return response(q.has('namespace') ? {tables: [{name: 'orders'}, {name: 'customers'}]} : {namespaces: [{name: 'sales', token: 'sales'}]});
+    if (!q.has('namespace')) return response({namespaces: [{name: 'sales', token: 'sales'}]});
+    if (f.nested && q.get('namespace') === 'sales') return response({namespaces: [{name: 'sales.eu', token: '~WyJzYWxlcyIsImV1Il0'}], tables: [{name: 'orders'}]});
+    if (f.nested) return response({tables: [{name: 'regional_orders'}]});
+    return response({tables: [{name: 'orders'}, {name: 'customers'}]});
   }
   if (url.pathname === '/api/catalog/detail') {
     if (f.holdDetail && q.get('table') === 'orders') return new Promise(resolve => { f.pending.detail = () => resolve(response({error: 'Old selection failed'}, 503)); });
@@ -135,7 +139,27 @@ with sync_playwright() as p:
         expect(page.locator('.docs-editor .status')).to_contain_text('Network unavailable')
         expect(page.locator('.docs-editor textarea')).to_have_value('Keep this draft')
 
-    for check in (disclosure, retry, pending_disclosure, stale_error, stale_history, save_navigation, save_failure):
+    def nested_expansion():
+        reset()
+        page.evaluate('catalogFixture.nested = true')
+        page.locator('.catalog-node > .tree-row .tree-toggle').click()
+        expect(page.locator('.schema-node[data-name="sales"]')).to_be_visible()
+        page.locator('.schema-node[data-name="sales"] > .tree-row .tree-toggle').click()
+        expect(page.locator('.schema-node[data-name="sales.eu"]')).to_be_visible()
+        expect(page.locator('.table-node')).to_have_count(1)
+        page.locator('.schema-node[data-name="sales.eu"] > .tree-row .tree-toggle').click()
+        expect(page.locator('.table-node')).to_have_count(2)
+        expect(page.get_by_role('button', name='regional_orders', exact=True)).to_be_visible()
+
+    def nested_deep_link():
+        page.goto('http://aster.test/catalog?catalog=lake&namespace=' + NESTED_NAMESPACE + '&table=regional_orders')
+        page.evaluate(FIXTURE)
+        page.evaluate('catalogFixture.nested = true')
+        page.add_script_tag(content=(ROOT / 'crates/server/assets/app.js').read_text())
+        expect(page.locator('.schema-node[data-name="sales.eu"]')).to_be_visible()
+        expect(page.locator('#catalog-detail h1')).to_contain_text('regional_orders')
+
+    for check in (disclosure, retry, pending_disclosure, stale_error, stale_history, save_navigation, save_failure, nested_expansion, nested_deep_link):
         try:
             check()
             print('PASS', check.__name__)
@@ -144,4 +168,4 @@ with sync_playwright() as p:
             print('FAIL', check.__name__, str(error).splitlines()[0])
     browser.close()
     assert not failures, 'Failed catalog checks: ' + ', '.join(failures)
-print('catalog-navigation-browser OK: 7 flows')
+print('catalog-navigation-browser OK: 9 flows')
