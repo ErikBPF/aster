@@ -59,18 +59,24 @@ logic=$(awk '
   }
 ' "$dockerfile")
 
-# One instruction that touches what it copied and then builds the workspace.
-guard_is_live() {
+# ONE instruction that follows both source copies, touches what it copied, and
+# then builds the workspace. The three properties have to hold together: checked
+# separately, an early guarded build of the stubs passes the guard check and a
+# later unguarded build passes the ordering check, and the image ships stubs.
+guarded_source_build() {
   printf '%s\n' "$logic" | awk '
+    /^COPY crates \.\/crates$/ { crates_copy = NR }
+    /^COPY migrations \.\/migrations$/ { migrations_copy = NR }
     /^RUN/ {
       touch_at = index($0, "find crates migrations -type f -exec touch {} +")
       build_at = index($0, "cargo build")
       workspace = index($0, "-p aster-server -p aster-controller")
-      if (touch_at > 0 && build_at > 0 && workspace > 0 && touch_at < build_at) {
+      after_both = crates_copy && migrations_copy && NR > crates_copy && NR > migrations_copy
+      if (after_both && touch_at > 0 && build_at > 0 && workspace > 0 && touch_at < build_at) {
         found = 1
       }
     }
-    END { exit found ? 0 : 1 }
+    END { exit (crates_copy && migrations_copy && found) ? 0 : 1 }
   '
 }
 
@@ -80,21 +86,6 @@ dependency_layer_first() {
     /^COPY crates \.\/crates/ { copied = 1 }
     /^RUN/ && /cargo build/ && /-p aster-server -p aster-controller/ { if (!copied) found = 1 }
     END { exit found ? 0 : 1 }
-  '
-}
-
-# The source-layer build runs after BOTH source copies. Tracking whichever copy
-# came last in file order is not enough: with the crates copy moved below the
-# build, the migrations copy alone would satisfy it, and the guarded build would
-# then touch and rebuild the stubs.
-source_layer_after_copies() {
-  printf '%s\n' "$logic" | awk '
-    /^COPY crates \.\/crates$/ { crates_copy = NR }
-    /^COPY migrations \.\/migrations$/ { migrations_copy = NR }
-    /^RUN/ && /cargo build/ && /-p aster-server -p aster-controller/ {
-      if (crates_copy && migrations_copy && NR > crates_copy && NR > migrations_copy) found = 1
-    }
-    END { exit (crates_copy && migrations_copy && found) ? 0 : 1 }
   '
 }
 
@@ -130,13 +121,12 @@ check_instructions "the dependency layer is built before the crates are copied" 
 # cargo's fingerprints carry a build-time mtime while COPY brings the checkout's
 # older ones in. Without a live touch in the same instruction as the build,
 # cargo reuses the stubs.
-check_instructions "the source layer touches what it copied, then builds it" \
-  guard_is_live
-
 check_instructions "the source layer copies the crates and the migrations" \
   awk '/^COPY crates \.\/crates$/ { crates = 1 } /^COPY migrations \.\/migrations$/ { migrations = 1 } END { exit (crates && migrations) ? 0 : 1 }'
-check_instructions "the source-layer build runs after both copies" \
-  source_layer_after_copies
+
+# The one instruction that follows both copies, touches, and then builds.
+check_instructions "the source-layer build touches what it copied, after both copies" \
+  guarded_source_build
 
 # --- the layer is the cache --------------------------------------------------
 check_instructions "the build declares no BuildKit cache mount" \
