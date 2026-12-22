@@ -1,4 +1,4 @@
-@contract
+@contract @flow-catalogs
 Feature: Navigable catalog workspace
 
   The catalog page is a lateral tree over the same authorized inventory. Each
@@ -84,7 +84,6 @@ Feature: Navigable catalog workspace
 
   Scenario: Entities absent from the visible inventory are refused
     Given the catalog asset repository is empty
-    And Alice expands catalog "polaris-local"
     And the table asset directory contains "diagram.svg" and "notes.txt"
     When Alice requests detail for missing table "missing"
     Then the call fails as permission denied

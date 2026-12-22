@@ -30,7 +30,7 @@ check:
     cargo check --workspace --all-targets
 
 test:
-    cargo test --workspace
+    bash tests/check-bdd.sh cargo test --workspace
 
 fmt:
     cargo fmt --all
@@ -50,21 +50,19 @@ docker-check: build-dev
     {{container_engine}} run --rm -v {{root}}:/app -v aster-cargo-target:/app/target -v aster-cargo-registry:/usr/local/cargo/registry -w /app {{dev_image}} cargo check --workspace --all-targets
 
 docker-test: build-dev
-    {{container_engine}} run --rm -v {{root}}:/app -v aster-cargo-target:/app/target -v aster-cargo-registry:/usr/local/cargo/registry -w /app {{dev_image}} cargo test --workspace
+    {{container_engine}} run --rm -v {{root}}:/app -v aster-cargo-target:/app/target -v aster-cargo-registry:/usr/local/cargo/registry -w /app {{dev_image}} bash tests/check-bdd.sh cargo test --workspace
 
 docker-clippy: build-dev
     {{container_engine}} run --rm -v {{root}}:/app -v aster-cargo-target:/app/target -v aster-cargo-registry:/usr/local/cargo/registry -w /app {{dev_image}} cargo clippy --workspace --all-targets -- -D warnings
 
 # ------------------------------------------------------------------- contracts
 
-# Every behavior contract must live beside the code it validates and stay
-# well-formed: crates/<crate>/features/<name>.feature for behavior and
-# features/<name>.feature for this repository's own conventions.
+# Check repository contracts plus both legacy and colocated crate contracts.
 features:
     #!/usr/bin/env bash
     set -euo pipefail
-    shopt -s nullglob
-    files=(features/*.feature crates/*/features/*.feature)
+    shopt -s nullglob globstar dotglob
+    files=(features/**/*.feature crates/**/*.feature)
     [[ ${#files[@]} -gt 0 ]] || { echo "no .feature files found"; exit 1; }
     fail=0
     for f in "${files[@]}"; do
@@ -72,6 +70,27 @@ features:
       grep -q 'Scenario' "$f" || { echo "no Scenario in $f"; fail=1; }
     done
     [[ $fail -eq 0 ]] && echo "features OK: ${#files[@]} file(s)"
+
+# Rebuild the linked architecture inventory without running the scenarios.
+bdd-map:
+    ASTER_WRITE_BDD_INDEX=1 cargo test --workspace --test behavior_map
+
+bdd-explore: bdd-map
+    python3 docs/behavior-explorer.py
+
+# Exercise module rules and cross-module journeys without CLI tag filters.
+bdd:
+    bash tests/check-bdd.sh cargo test --workspace --test behavior_map --test features --test contracts
+
+# Completion requires binding every case, including the legacy inventory.
+bdd-complete:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -s tests/bdd-backlog.txt ]]; then
+      echo "Missing Gherkin bindings in $(wc -l < tests/bdd-backlog.txt) files. See docs/behavior-index.md." >&2
+      exit 1
+    fi
+    just bdd
 
 # Binding for features/repo-setup.feature: tooling assertions run by the gate.
 repo-check: features
@@ -122,7 +141,7 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-sim-mode-check protected-catalog-chart-check docker-image-check chart-lint
+ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-lint chart-sim-mode-check protected-catalog-chart-check docker-image-check
     @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + docker image + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
@@ -714,7 +733,7 @@ remote-check: sync
     ssh {{host}} 'cd ~/aster && {{remote}} cargo check --workspace --all-targets'
 
 remote-test: sync
-    ssh {{host}} 'cd ~/aster && {{remote}} cargo test --workspace'
+    ssh {{host}} 'cd ~/aster && {{remote}} just test'
 
 remote-clippy: sync
     ssh {{host}} 'cd ~/aster && {{remote}} cargo clippy --workspace --all-targets -- -D warnings'

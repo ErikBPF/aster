@@ -1,6 +1,6 @@
 # Behavior contract: server API surface.
 # Status: bound to `crates/server/tests/contracts.rs` (in-process router).
-@contract
+@contract @flow-service
 Feature: Server API surface
   The server reports readiness and the registered plugin inventory so callers
   can discover engines and catalogs before running anything.

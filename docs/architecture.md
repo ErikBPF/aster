@@ -1,5 +1,7 @@
 # Architecture and state
 
+Follow the [journey map](bdd.md) for executable examples and module boundaries.
+
 Aster has a Rust domain crate, adapters for engines and catalogs, an Axum server,
 a metadata controller, and a terminal client. The browser and TUI use the
 server; [the proto](../proto/aster.proto) declares the gRPC/Connect methods.
@@ -27,8 +29,9 @@ execution path or grant table access.
 
 | State | Owner and durability |
 |---|---|
-| Notebook cells | Text `.aster` files and commits in `ASTER_NOTEBOOK_DIR`. The local checkout is the only implemented Git backend; it does not push to GitHub. |
-| Grants, audit, legacy notebook owner records, personal helper registrations, opt-in encrypted admin shared registrations and default conversation history | Metadata PostgreSQL when `DATABASE_URL` is set; otherwise process memory. Shared registrations need a separate application keyset to remain decryptable. |
+| Notebook cells | Text `.aster` files and commits in `ASTER_NOTEBOOK_DIR`. Local Git stores the working copy. See [notebook workflows](notebooks-and-git.md) for remote synchronization. |
+| Managed access and shared AI configuration | A validated Terraform policy file when enabled. Current membership comes from Authentik. See [deployment](deploy.md). |
+| Legacy grants, audit, legacy notebook owner records, personal helper registrations, opt-in encrypted admin shared registrations and default conversation history | Metadata PostgreSQL when `DATABASE_URL` is set; otherwise process memory. Shared registrations need a separate application keyset to remain decryptable. |
 | Delegated conversation history | A separate PostgreSQL database when `ASTER_CONVERSATION_DATABASE_URL` selects it. Changing databases does not move old history. |
 | Sessions, login handshakes and working state | Valkey when `ASTER_STATE_URL` is set; otherwise process memory. |
 | Data contracts | Files read from `ASTER_CONTRACTS_DIR` at server startup. They are deployment artifacts, not a user-editable metadata store. |
@@ -44,5 +47,6 @@ shared-model tables.
 For a query, the server authenticates the caller, checks the app role and
 engine grant, calls the selected engine and writes an audit event. The engine's
 catalog connector and data credentials determine what table data can actually
-be read. Application catalog/engine admission is implemented; per-user backend
-identity remains planned. See [catalogs and compute](catalogs-and-compute.md).
+be read. Managed access requires a granted catalog and engine pair plus protected
+Trino delegation or token passthrough. Backend policy must independently
+enforce data access. See [catalogs and compute](catalogs-and-compute.md).

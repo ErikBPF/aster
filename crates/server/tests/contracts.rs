@@ -1,10 +1,6 @@
-//! In-process bindings for the server behavior contracts.
-//!
-//! The router is driven directly with `tower::ServiceExt::oneshot`, so no port
-//! is bound and no external service is needed: engines/catalogs are stubs, the
-//! stores are in-memory, and the notebook checkout is a temporary git
-//! repository. Behaviors that need a real dependency (Postgres durability)
-//! stay in their own draft feature file.
+//! Server behavior contracts. Most requests use the in-process router.
+//! Fixtures include temporary Git
+//! repositories, loopback HTTP services, Chromium and disposable PostgreSQL.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -26,6 +22,9 @@ use axum::Router;
 use cucumber::{given, then, when, World};
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+#[path = "support/catalog_assets.rs"]
+mod catalog_assets;
 
 #[path = "support/catalog_credentials.rs"]
 mod catalog_credentials;
@@ -185,6 +184,8 @@ impl QueryEngine for StubEngine {
 }
 
 struct StubCatalog {
+    namespace: String,
+    include_customers: bool,
     id: CatalogId,
     /// A nested stub exposes child namespaces: "sales" has child "sales.eu".
     nested: bool,
@@ -226,7 +227,7 @@ impl Catalog for StubCatalog {
         }
         Ok(vec![Namespace {
             segments: Vec::new(),
-            name: "default".into(),
+            name: self.namespace.clone(),
         }])
     }
 
@@ -272,11 +273,15 @@ impl Catalog for StubCatalog {
             });
         }
         Ok(match namespace {
-            "default" => vec![TableRef {
-                namespace_segments: Vec::new(),
-                namespace: "default".into(),
-                name: "orders".into(),
-            }],
+            ns if ns == self.namespace => ["orders", "customers"]
+                .into_iter()
+                .filter(|name| *name == "orders" || self.include_customers)
+                .map(|name| TableRef {
+                    namespace_segments: Vec::new(),
+                    namespace: namespace.into(),
+                    name: name.into(),
+                })
+                .collect(),
             _ => vec![],
         })
     }
@@ -380,6 +385,8 @@ impl SessionRegistry for FailingSessions {
 
 #[derive(Default, World)]
 struct Contract {
+    oidc: oidc_browser::Browser,
+    assistance: Option<Assistance>,
     /// Executions of the stub engine, observable across steps.
     calls: Arc<AtomicUsize>,
     /// When set, the stub engine refuses the statement with this message.
@@ -448,7 +455,9 @@ struct Contract {
     catalog_tree: Option<Value>,
     catalog_detail: Option<Value>,
     catalog_namespace_token: Option<String>,
+    legacy_namespace: Option<String>,
     catalog_repo: Option<PathBuf>,
+    asset_fixture: Option<tempfile::TempDir>,
     catalog_revision: Option<String>,
     catalog_first_blob: Option<String>,
     catalog_first_revision: Option<String>,
@@ -458,6 +467,62 @@ struct Contract {
     sessions: Option<Arc<InMemorySessions>>,
     /// Cookie header for the session minted by the Given step.
     session_cookie: Option<String>,
+}
+
+struct Assistance {
+    router: Router,
+    helper: ai_context_boundary::Capture,
+    hidden_reads: Arc<AtomicUsize>,
+}
+
+#[given("Alice can browse orders but hidden has no compute binding")]
+async fn mixed_catalogs(world: &mut Contract) {
+    let helper = ai_context_boundary::capture().await;
+    let mut state = ai_context_boundary::state(&helper).await;
+    let (_, hidden_reads) = ai_context_boundary::metadata(&mut state, false, true);
+    world.assistance = Some(Assistance {
+        router: aster_server::app(Arc::new(state)),
+        helper,
+        hidden_reads,
+    });
+}
+
+#[when("Alice asks her notebook helper to explain orders and hidden")]
+async fn ask_about_both(world: &mut Contract) {
+    use ai_context_boundary::{request, turn, COOKIE, SEND};
+    let fixture = world.assistance.as_ref().unwrap();
+    let (status, _) = request(&fixture.router, SEND, COOKIE, turn()).await;
+    assert_eq!(status, 200);
+}
+
+#[then("the helper receives the orders schema without restricted metadata")]
+async fn helper_sees_orders(world: &mut Contract) {
+    let seen = world
+        .assistance
+        .as_ref()
+        .unwrap()
+        .helper
+        .seen
+        .lock()
+        .unwrap();
+    assert_eq!(seen.len(), 1);
+    let body = seen[0].to_string();
+    assert!(body.contains("ALLOWED_SCHEMA"));
+    assert!(!body.contains("UNBOUND_SCHEMA_FORBIDDEN"));
+    assert!(!body.contains("CONTRACT_FORBIDDEN"));
+}
+
+#[then("the hidden catalog was never contacted")]
+async fn hidden_unread(world: &mut Contract) {
+    assert_eq!(
+        world
+            .assistance
+            .as_ref()
+            .unwrap()
+            .hidden_reads
+            .load(Ordering::SeqCst),
+        0
+    );
 }
 
 impl fmt::Debug for Contract {
@@ -526,6 +591,11 @@ impl Contract {
         }
         let mut catalogs = CatalogRegistry::new();
         catalogs.register(Arc::new(StubCatalog {
+            namespace: self
+                .legacy_namespace
+                .clone()
+                .unwrap_or_else(|| "default".into()),
+            include_customers: self.asset_fixture.is_some(),
             id: CatalogId::new(
                 self.catalog
                     .clone()
@@ -537,6 +607,8 @@ impl Contract {
         }));
         if let Some(extra) = &self.extra_bound_catalog {
             catalogs.register(Arc::new(StubCatalog {
+                namespace: "default".into(),
+                include_customers: false,
                 id: CatalogId::new(extra.clone()),
                 nested: false,
                 deep: 0,
@@ -545,6 +617,8 @@ impl Contract {
         }
         if let Some(nested) = &self.nested_catalog {
             catalogs.register(Arc::new(StubCatalog {
+                namespace: "default".into(),
+                include_customers: false,
                 id: CatalogId::new(nested.clone()),
                 nested: true,
                 deep: 0,
@@ -553,6 +627,8 @@ impl Contract {
         }
         if let Some((deep_id, levels)) = &self.deep_catalog {
             catalogs.register(Arc::new(StubCatalog {
+                namespace: "default".into(),
+                include_customers: false,
                 id: CatalogId::new(deep_id.clone()),
                 nested: false,
                 deep: *levels,
@@ -891,7 +967,12 @@ async fn notebook_repo(_world: &mut Contract) {
 async fn notebook_branch(_world: &mut Contract, _branch: String) {}
 
 #[given(expr = "subject {string} has no grant for engine {string}")]
-async fn no_grant(_world: &mut Contract, _subject: String, _engine: String) {}
+async fn no_grant(world: &mut Contract, subject: String, engine: String) {
+    assert!(!grants_dyn(world)
+        .allowed(&subject, &EngineId::new(engine))
+        .await
+        .expect("grant lookup"));
+}
 
 #[given(expr = "the engine refuses the statement with {string}")]
 async fn engine_refuses(world: &mut Contract, message: String) {
@@ -1796,7 +1877,9 @@ async fn rpc_audit(world: &mut Contract, subject: String) {
         .events()
         .await
         .expect("audit events");
-    assert!(events.iter().any(|event| event.subject == subject));
+    assert!(events
+        .iter()
+        .any(|event| event.subject == subject && event.ok));
 }
 
 #[then(expr = "the call fails as unauthenticated")]
@@ -3099,6 +3182,39 @@ fn catalog_remember_tokens(world: &mut Contract, tree: &Value) {
     }
 }
 
+#[given(expr = "a visible catalog returns schema {string} using its legacy namespace name")]
+async fn legacy_namespace(world: &mut Contract, schema: String) {
+    server_running_with_catalog(world, "trino-local".into(), "polaris-local".into()).await;
+    world.legacy_namespace = Some(schema.clone());
+    catalog_when_expand_catalog(world, "polaris-local".into()).await;
+    catalog_then_schema(world, schema).await;
+}
+
+#[when(expr = "Alice selects schema {string} in the catalog workspace")]
+async fn select_legacy_schema(world: &mut Contract, schema: String) {
+    let token = world.catalog_tree.as_ref().expect("catalog tree")["namespaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == schema)
+        .and_then(|entry| entry["token"].as_str())
+        .expect("selected namespace token");
+    let path = format!(
+        "/api/catalog/detail?catalog=polaris-local&namespace={}",
+        encode(token)
+    );
+    catalog_get_raw(world, &path).await;
+}
+
+#[then(expr = "the detail request succeeds and names schema {string}")]
+async fn selected_schema(world: &mut Contract, expected: String) {
+    assert_eq!(world.status, Some(StatusCode::OK), "{}", world.body);
+    assert_eq!(
+        world.json.as_ref().unwrap()["details"]["namespace"],
+        expected
+    );
+}
+
 async fn catalog_get(world: &mut Contract, path: &str) {
     let request = caller("GET", path, Some("alice"), "editor", None);
     world.send(request).await;
@@ -3598,19 +3714,22 @@ async fn catalog_then_refused(world: &mut Contract) {
     );
 }
 
-/// Only the features that are bound to this harness run: the repository marks
-/// drafts `@unautomated`, so dropping that tag is what wires a contract in.
+#[path = "../../../tests/feature_binding.rs"]
+mod feature_binding;
+#[path = "support/oidc_browser.rs"]
+mod oidc_browser;
+
+/// Native tests and drafts are tracked separately by the behavior map.
 #[tokio::main]
 async fn main() {
+    println!("BDD_RUNNER server");
     let _ = tracing_subscriber::fmt()
         .with_env_filter("error")
         .try_init();
     Contract::cucumber()
         // Browser/HTTP fixtures share the host; isolate their wall-clock bounds.
         .max_concurrent_scenarios(1)
-        .filter_run_and_exit("features", |feature, _, _| {
-            let tagged = |tag: &str| feature.tags.iter().any(|value| value == tag);
-            tagged("contract") && !tagged("unautomated")
-        })
+        .fail_on_skipped_with(|_, _, _| true)
+        .filter_run_and_exit(".", |feature, _, _| feature_binding::executable(feature))
         .await;
 }

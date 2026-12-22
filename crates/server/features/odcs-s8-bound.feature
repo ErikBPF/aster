@@ -1,4 +1,4 @@
-@contract @odcs-s8-bound
+@contract @flow-catalogs @odcs-s8-bound
 Feature: Owner-scoped physical inventory in compiled catalog mode
   Scenario: Physical entries require current owner or contract admission
     Then S8 physical inventory scopes entries and refuses unknown evidence

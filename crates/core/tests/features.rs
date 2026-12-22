@@ -1,6 +1,6 @@
 //! Behavior contracts for `aster-core`, run as real Gherkin tests.
 //!
-//! `crates/core/features/*.feature` are the contract; this file binds their
+//! `crates/core/**/*.feature` are the contract; this file binds their
 //! steps to the domain API. Run with `cargo test -p aster-core` (declared in
 //! Cargo.toml as a `harness = false` test target).
 
@@ -735,7 +735,14 @@ fn model(world: &App) -> &str {
         .expect("the table rendered")
 }
 
+#[path = "../../../tests/feature_binding.rs"]
+mod feature_binding;
+
 #[tokio::main]
 async fn main() {
-    App::run("features").await;
+    println!("BDD_RUNNER core");
+    App::cucumber()
+        .fail_on_skipped_with(|_, _, _| true)
+        .filter_run_and_exit(".", |feature, _, _| feature_binding::executable(feature))
+        .await;
 }

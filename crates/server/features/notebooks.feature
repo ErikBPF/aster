@@ -2,7 +2,7 @@
 # Status: bound to `crates/server/tests/contracts.rs`, which drives the router
 # against a temporary real git repository; the unit-level store tests stay in
 # crates/server/src/gitstore.rs.
-@contract
+@contract @flow-notebooks
 Feature: Git-backed notebooks
   Notebooks are text-first files committed on a branch-per-session, so a save
   is a git commit and the metadata database stores only the index.

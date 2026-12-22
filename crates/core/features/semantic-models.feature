@@ -1,4 +1,4 @@
-@contract
+@contract @flow-catalogs
 # Bound: every scenario below runs from crates/core/tests/features.rs, so a
 # broken emitter fails `cargo test -p aster-core`.
 Feature: Semantic models

@@ -40,6 +40,7 @@ Markdown cell is refused before routing. See
 | Command | Scope |
 |---|---|
 | `just ci` | Format, Clippy, workspace tests, `.feature` shape, repository contract, provider matrix, local context and getting-started recipe checks. Includes disposable local browser fixtures; does not start PostgreSQL or a live compute stack. |
+| `just bdd` | Checks [journey links and the migration inventory](bdd.md), then runs core and server Cucumber without tag filters. |
 | `just features` | Only asserts every `.feature` has a `Feature` and a `Scenario`. It does not execute all scenarios. |
 | `just local-stack-context-check` | Real recipe dispatch against recording fake clients: context refusals, explicit target selection, inert context arguments and client failure propagation. No native client or live cluster behavior. |
 | `just getting-started-check` | Stubbed phase recipe order, required browser gate, and failure propagation for `just getting-started`. No cluster, container or browser behavior. |
@@ -58,16 +59,17 @@ Markdown cell is refused before routing. See
 | `just chart-lint` | Helm rendering and Kubernetes schema validation; it does not install the chart. |
 | `tests/live-backends.sh` | Live Trino/Gateway and Spark checks against a reachable local stack; outside CI. |
 
-The server Cucumber runner in
+Both Cucumber runners search recursively from their crate root, including legacy `features/` directories. The server runner in
 [`crates/server/tests/contracts.rs`](../crates/server/tests/contracts.rs)
-selects `@contract` features without `@unautomated`. Core Cucumber scenarios
+selects `@contract` features without `@unautomated` or `@native`. Both Cucumber runners fail skipped steps. Core Cucumber scenarios
 run through [`crates/core/tests/features.rs`](../crates/core/tests/features.rs).
+`features/docker-image.feature` is bound by `tests/docker-image.sh`;
 `features/repo-setup.feature` is bound by `tests/repo-setup.sh`;
 `features/local-stack-context.feature` is bound by `tests/local-stack-context.py`;
 `features/getting-started.feature` is bound by `tests/getting-started.py`;
 `features/live-backends.feature` is bound by its separate live shell script.
 An `@unautomated` scenario can have equivalent unit/integration coverage, but
 its Gherkin steps have not run. The
-[dated feature inventory](documentation-plan.md#feature-contract-audit-2026-09-23)
+[generated feature index](behavior-index.md)
 names current files and gaps. Never report a `.feature` as passed merely
 because `just features` printed its file count.

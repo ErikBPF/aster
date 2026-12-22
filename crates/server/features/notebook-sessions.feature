@@ -1,4 +1,4 @@
-@contract
+@contract @flow-notebooks
 Feature: Notebook sessions and the notebook-wide engine
 
   A notebook and each cell keep server-owned AI sessions. The latest session is

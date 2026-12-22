@@ -2,7 +2,7 @@
 # Status: bound to `crates/server/tests/contracts.rs`, which drives the router
 # in process with in-memory stores and a stub engine. The durability scenario
 # needs a live database and lives in features/audit-persistence.feature.
-@contract
+@contract @flow-compute
 Feature: Query authorization and audit
   A query runs only when the caller is identified, holds a role allowed to run
   queries, and is granted access to the selected engine. Every attempt is

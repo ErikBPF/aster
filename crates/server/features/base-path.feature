@@ -1,6 +1,6 @@
 # Behavior contract: the server mounted under a configurable base path.
 # Status: bound to `crates/server/tests/contracts.rs` (in-process router).
-@contract
+@contract @flow-service
 Feature: Base-path mount
   A path-preserving gateway forwards a path prefix unchanged, so the server
   mounts its whole surface — routes and the Connect fallback — under the prefix

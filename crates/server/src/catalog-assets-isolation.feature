@@ -1,6 +1,8 @@
-@contract @unautomated
-# Draft Gherkin; executable coverage: catalog_assets::tests.
+@contract @flow-catalogs @catalog-assets-isolation
 Feature: Catalog images respect entity and checkout boundaries
+
+  Background:
+    Given the server runs with engine "trino-local" and catalog "polaris-local"
 
   Scenario: Table images remain isolated from sibling tables
     Given two visible tables have separate image directories

@@ -1,0 +1,125 @@
+# Aster from a user journey to a test
+
+An editor can discover a table, save a query in Git, ask a helper for context and run the query on permitted compute. Each action crosses a different boundary. Start with the user outcome below, then follow the linked [feature index](behavior-index.md) to the rules that make it true.
+
+Run `just bdd-explore` in the project shell to build `dist/aster-behavior.html`. Open it locally to filter by journey, module or test lane and search the original steps. It works offline.
+
+## System at a glance
+
+```mermaid
+flowchart LR
+    user[Analyst or admin] --> web[Browser]
+    user --> tui[Terminal client]
+    web -->|HTTP and Connect| server
+    tui -->|HTTP| server
+    subgraph Aster
+      server[Server] -->|authorize and validate| core[Core rules and ports]
+      server -->|browse| catalogs[Catalog adapters]
+      server -->|execute| engines[Engine adapters]
+      controller[Controller] -->|probe| engines
+      controller -->|probe| catalogs
+    end
+    policy[Terraform policy file] -->|managed mode| server
+    server <-->|identity and groups| idp[OIDC and Authentik]
+    server <-->|notebooks| git[Git]
+    server <-->|sessions| cache[(Valkey)]
+    server -->|audit and runtime state| db[(PostgreSQL)]
+    controller -->|health and retention| db
+    catalogs --> metadata[Metadata services]
+    engines --> sql[SQL backends]
+    server -->|admitted context| ai[AI helper]
+```
+
+Arrows show runtime interactions. The controller runs independently. Managed shared settings come from the policy file. Private preferences and operational data have their own stores. The [storage guide](architecture.md) covers local fallbacks.
+
+## Where a journey meets the code
+
+A journey describes an outcome across owners. Follow the [placement guide](../CONTRIBUTING.md#where-behavior-contracts-live)
+to put each component responsibility beside its definition, each shared rule
+beside its module interface and each mechanic beside its implementation.
+For example, a caller asks `QueryEngine` to execute a query. Only the Trino
+adapter owns the decision to omit an unset `X-Trino-Routing-Group` header.
+The journey checks what the user can run. Its index links to the rules without
+copying them.
+
+## Five entry points
+
+Each parent is an executable example in the server harness. The server is where calls meet. A flow tag connects a parent to finer rules. A rule may serve several journeys. The examples use local fixtures, never a production credential.
+
+| Start here | Intra-module rule | Inter-module evidence | Remaining boundary |
+|---|---|---|---|
+| [Run a query](../crates/server/features/journey-compute.feature) | [Core roles and grants](../crates/core/features/authorization.feature) | HTTP discovery → Connect execution → recorded engine call and audit. A denied HTTP request produces no engine call. | The engine double cannot prove backend SQL policy. Exercise delegated Trino separately. |
+| [Keep a notebook](../crates/server/features/journey-notebooks.feature) | [Core cell format](../crates/core/features/notebook-format.feature) | Connect save → temporary Git repository → HTTP read. A viewer's refused overwrite leaves the original SQL intact. | A real terminal-to-server journey remains open. |
+| [Discover a table](../crates/server/features/journey-catalogs.feature) | [Core semantic rendering](../crates/core/features/semantic-models.feature) | Visible table → server detail → RPC contract rendering from a fixture catalog. | Check real adapter requests and token forwarding independently. |
+| [Ask for help](../crates/server/features/journey-assistance.feature) | [Core contract selection](../crates/core/features/data-contracts.feature) | Server → catalog admission → captured helper request. The visible schema arrives and the hidden catalog receives no request. | Model quality and external endpoint availability require separate evaluation. |
+| [Reach the service](../crates/server/features/journey-service.feature) | [Core session lifecycle](../crates/core/src/session-state.feature) | Mounted router → public health and private catalog login redirect. | Real gateway, controller reconciliation and identity-provider behavior need their own tests. |
+
+## From a change request to a failing example
+
+Suppose an editor knows the name of a compute target absent from their picker.
+
+1. **Gather evidence.** Trace the current picker and direct request to their authorization checks. Record the observed status, engine calls and audit events. Then map the rule. An editor needs the engine grant. Write a permitted example for Alice and a refused example for Bob. Ask separately how managed catalog pairs affect the decision. Keep open questions outside executable scenarios.
+2. **Write the journey first.** In the [compute journey](../crates/server/features/journey-compute.feature) Bob sends the request directly. Expect refusal, zero engine calls and a refused audit event. A hidden picker alone cannot satisfy the example.
+3. **Decompose by owner.** Exercise the [grant](../crates/core/features/authorization.feature) with no IO. Pin [routing and audit](../crates/server/features/query-authorization.feature) and [protocol errors](../crates/server/features/rpc-surface.feature) at the server. For adapter changes verify the outgoing request with a recording peer. For restricted data verify permitted and denied SQL on the same backend identity.
+4. **Bind and observe failure.** Add the smallest step to the owning runner. Record the failing assertion, command and expected outcome. An undefined step proves missing wiring. It cannot establish a product regression. Implement the rule and rerun the same example with its positive control.
+5. **Check the whole path.** Regenerate the index with `just bdd-map`. Run `just bdd` and `just ci` inside `devenv shell`. Include the changed journey, module rules, boundary evidence, exclusions and any live target in the PR.
+
+```mermaid
+sequenceDiagram
+    actor Bob
+    participant S as Server
+    participant P as Core policy
+    participant E as Engine port
+    participant A as Audit
+    Bob->>S: Run query on known target
+    S->>P: Resolve role and applicable grant
+    alt denied
+        P-->>S: Refuse
+        S->>A: Record refusal
+        S-->>Bob: 403 on HTTP
+    else admitted
+        P-->>S: Permit
+        S->>E: Submit query
+        E-->>S: Result or backend refusal
+        S->>A: Record outcome
+        S-->>Bob: Return outcome
+    end
+```
+
+## Module ownership
+
+Cargo dependency direction differs from the runtime arrows. Both adapters depend on core. Server and controller depend on the adapters and core. TUI depends on core and talks to the server over the network.
+
+| Owner | Detailed contracts | Public seam and test |
+|---|---|---|
+| [Core](../crates/core/src/lib.rs) | [Rules, access, state and serialization](../crates/core/features) | Pure types and in-memory ports in [features.rs](../crates/core/tests/features.rs) |
+| [Server](../crates/server/src/lib.rs) | [HTTP, RPC, web, Git, AI and policy](../crates/server/features) | [Router harness](../crates/server/tests/contracts.rs), [proto](../proto/aster.proto) and separate browser tests |
+| [Catalogs](../crates/catalogs/src/lib.rs) | [Discovery and observations](../crates/catalogs/features) | [Provider fixtures](../crates/catalogs/tests) exercise actual adapter requests |
+| [Engines](../crates/engines/src/lib.rs) | [Execution and pool behavior](../crates/engines/features) | [Backend tests](../crates/engines/tests) exercise credentials and data policy |
+| [Controller](../crates/controller/src/main.rs) | [Reconciliation](../crates/controller/features) | Observe health snapshots and retention in disposable PostgreSQL |
+| [TUI](../crates/tui/src/main.rs) | [Terminal workflows](../crates/tui/features) | Drive client state locally and check wire compatibility with the server |
+| [Repository](../features) | Tooling, charts and stack | [Shell, Python and live checks](api-and-tests.md) |
+
+## From the definition to the test
+
+The [session interface](../crates/core/src/state.rs) and [session contract](../crates/core/src/session-state.feature) share a directory. The [core runner](../crates/core/tests/features.rs) also runs existing contracts in [features](../crates/core/features). Within the server, follow [browser binding](../crates/server/src/oidc-browser-binding.feature) to the [OIDC steps](../crates/server/tests/support/oidc_browser.rs), or [image isolation](../crates/server/src/catalog-assets-isolation.feature) to [catalog steps](../crates/server/tests/support/catalog_assets.rs). The [legacy namespace example](../crates/server/src/catalog-legacy-navigation.feature) exercises the tree and detail requests in the same router harness.
+
+Use the [placement guide](../CONTRIBUTING.md#where-behavior-contracts-live) for component, module and implementation files. Run `just bdd-explore` after a move. Search for the scenario title and check that its path occurs once.
+
+## Reading the index
+
+The [map test](../crates/server/tests/behavior_map.rs) parses Gherkin through Cucumber, checks links and counts example rows. The [index](behavior-index.md) describes selection. Only runner results establish execution.
+
+- **journey** uses `@contract @journey @flow-<name>` on a server feature. Give each flow one parent. Write separate scenarios for distinct outcomes.
+- **module** uses `@contract @flow-<name>` on detailed features. This index label currently groups all detailed contracts. It does not distinguish the three recommended placement levels. The current Cucumber runners cover core and server. Each current flow needs both. A new owner needs a real runner, workspace registration and an update to the map check.
+- **rust** and **tooling** have separately named tests. Inspect their assertions before crediting individual examples. **postgres** uses `just db-search-path-check`. **live** requires the backend stack. Neither external lane runs in the default workspace suite.
+- **draft** lacks a Gherkin binding. Equivalent unit tests may already exist. The [migration list](../tests/bdd-backlog.txt) records the existing files outside direct Cucumber execution by content digest. A changed file requires migration. Delete its entry when bound. Never regenerate the list to hide a failure.
+
+For quick feedback use `cargo test -p aster-server --test contracts -- --tags @journey`. A filtered run can select zero scenarios or override normal selection. Inspect the summary and always run the unfiltered gate. Workspace CI includes the inventory and both Cucumber binaries. The tag link establishes ownership. Review the actual assertions for semantic agreement. The [execution check](../tests/check-bdd.sh) compares the complete summary counts to the index. A successful `just bdd` covers bound cases. Run `just bdd-complete` to check the stronger requirement that no feature remains outside the bindings.
+
+## Why this workflow
+
+- [C4 diagrams](https://c4model.com/diagrams) separate the system context from implementation details. A [dynamic view](https://c4model.com/diagrams/dynamic) shows one decision where call order matters.
+- [Cucumber Example Mapping](https://cucumber.io/docs/bdd/example-mapping/) separates rules, examples and unresolved questions. [Gherkin](https://cucumber.io/docs/gherkin/reference/) turns settled examples into observable scenarios.
+- [Pact's testing scope](https://docs.pact.io/getting_started/testing-scope) distinguishes consumer expectations from provider verification. Aster can use the same separation with existing Rust ports and HTTP fixtures.
+- [Cucumber Rust](https://docs.rs/cucumber/0.23.0/cucumber/struct.Cucumber.html#method.fail_on_skipped_with) supports failing skipped steps. Both Aster runners enforce this on every selected example.

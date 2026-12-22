@@ -2,7 +2,7 @@
 
 `aster` is a git-backed SQL notebook: a Rust workspace (web + TUI + controller)
 over pluggable query engines and catalogs. This file is the human contract for
-working here; `AGENTS.md` is the agent-facing subset with the same rules.
+working here. [Agent instructions](AGENTS.md) add local guidance for agents.
 
 ## Environment
 
@@ -14,6 +14,8 @@ devenv shell          # cargo, clippy, rustfmt, kubectl, helm, kubeconform, devs
 just                  # lists every recipe
 just check            # cargo check --workspace --all-targets
 just test             # unit tests, every crate
+just bdd-map          # regenerate the journey and module index
+just bdd              # run the inventory and both strict Cucumber suites
 just features         # checks each *.feature has a Feature and Scenario
 just repo-check       # binding for features/repo-setup.feature
 just providers-check  # ports, providers and selection sites match the matrix
@@ -24,13 +26,53 @@ Optional `just remote-*` recipes require `ASTER_BUILD_HOST`; there is no
 implicit host. They sync the workspace and run the same commands remotely
 inside `devenv shell`. `just check` builds locally inside devenv.
 
+## Facts before code
+
+Read the source that owns the behavior and its callers. Record what happens
+today, the revision, the command or source location, and what that evidence
+cannot establish. For a deployment claim, check the deployed configuration and
+the running system. A local fixture establishes only what it exercised.
+
+## Where behavior contracts live
+
+Keep each `.feature` in the same directory as the definition it describes.
+Name it for the behavior. The three levels describe ownership and scope.
+They do not require three directory trees.
+
+| Level | What the contract describes | Recommended Aster example |
+|---|---|---|
+| Component | Why the component exists and what it delivers to its consumers. Place it beside the component definition. | `crates/engines/run-queries.feature` beside [the engine crate manifest](crates/engines/Cargo.toml) |
+| Module | What callers can observe through the interface, across implementations. Place it beside the trait, public API or protocol declaration. | `crates/core/src/execute-query.feature` beside [`QueryEngine`](crates/core/src/engine.rs) |
+| Implementation | Concrete mechanics, defaults and edge cases. Place it beside the code that produces them. | `crates/engines/src/trino-routing.feature` beside [`statement_headers`](crates/engines/src/lib.rs), covering the routing header when configured and its omission otherwise |
+
+For a substantial behavior, cover all three levels. For a small change, cover
+at least the module contract and every affected level. Pin each mechanic or
+default at implementation level. Use separate `.feature` files for each level, even
+when the definitions share a directory or source file. Keep one authoritative
+copy of each rule.
+
+For changes across owners, start with the [journey](docs/bdd.md). Reuse its
+`@flow-<name>` on the related contracts. Check each rule within its owner and
+verify the handoff across owners in the journey.
+
+The engine paths above illustrate placement. For a working example, follow
+[session state](crates/core/src/session-state.feature) beside
+[`SessionRegistry`](crates/core/src/state.rs) to its [binding](crates/core/tests/features.rs).
+The [inventory](crates/server/tests/behavior_map.rs) scans `crates/**/*.feature`
+and `features/**/*.feature`. The core and server runners each search their
+entire crate, including the existing `features/` directory. Other crates need
+a runner before the same claim applies. Keep a contract discoverable while
+moving it. Update the file, discovery, bindings and links together. Regenerate
+the [index](docs/behavior-index.md) with `just bdd-map` and verify each example
+runs once in its intended suite.
+
 ## The rules
 
-1. **Behavior ships with its contract.** Every behavior change gets a
-   `.feature` beside its owning crate (`crates/<crate>/features/`), or under
-   `features/` for repository conventions, and an executable test that fails
-   before the implementation. A `.feature` without bound steps is a draft,
-   not a test. See [API and tests](docs/api-and-tests.md) for runner scope.
+1. **Start with behavior.** Add scenarios for new behavior and edit them for
+   changed behavior. If code disagrees with an accepted contract, fix the code
+   or explicitly revisit the decision. Bind new and changed scenarios before
+   merge. Only untouched legacy drafts may remain unbound. See
+   [API and tests](docs/api-and-tests.md) for runner scope.
 2. **Tests live with their owner.** In-file `#[cfg(test)]` for a unit;
    `crates/<crate>/tests/` for anything exercising the public API. No shared
    test-only crate unless two crates genuinely share a harness.
@@ -102,18 +144,39 @@ minikube. Pin a digest for a release.
 
 ## Change flow
 
-1. Ground the change (behavior, callers, owners) before editing.
-2. Write/extend the `.feature` and the failing test first.
-3. Implement until `just ci` is green. A push or a pull request runs the
-   formatting, lint and test commands of the gate in the `test` workflow, on a
-   GitHub-hosted runner, so a contribution that adds no local environment still
-   gets a signal.
-4. Update the proposal in `platform` when a cross-repo decision changes, and the
-   affected `.feature` in the same change. Update the relevant
-   [handbook page](docs/README.md) when shipped behavior or an owner command
-   changes; keep planned behavior visibly labelled.
-5. Human review: the reviewer reads the diff in `tuicr`; treat `issue` comments
-   as blocking and answer every other comment.
+Start with [facts and evidence limits](#facts-before-code). For behavior
+changes, follow these steps with or without the agent commands.
+
+1. **Agree on examples (`/pl`).** For each [affected level](#where-behavior-contracts-live),
+   record the owner, definition path, active `.feature` path and scenario title.
+   Use paths relative to the repository root. Keep open questions separate.
+2. **Plan verification (`/ip`).** Map each example to a binding, command and
+   expected assertion. Check discovery and name the test for each handoff.
+   If a runner is missing, mark the draft and record who will bind it and how.
+3. **Observe RED and GREEN.** Run the focused example and capture the expected
+   assertion failure before implementing. An undefined step or broken environment
+   does not count. Rerun the same example, owner suite and affected journeys.
+   Call a scenario automated only with a runnable binding and observed RED and
+   GREEN. Run `just bdd-map`, `just bdd` and `just ci` in `devenv shell`.
+4. **Review (`/rv`).** Compare the request, examples, diff and actual results.
+   Report missing RED, skipped, unbound or duplicate scenarios and untested
+   boundaries.
+
+For example, follow `@flow-compute` from the [core grant](crates/core/features/authorization.feature)
+through [server authorization](crates/server/features/query-authorization.feature)
+to the [compute journey](crates/server/features/journey-compute.feature).
+In “Knowing an engine name does not let Bob bypass his grants”, the
+[server runner](crates/server/tests/contracts.rs) must observe HTTP 403, zero
+engine calls and a refused audit event. Alice's permitted query checks that
+the engine is reachable. This fixture cannot establish live SQL permissions.
+
+For every PR, verify documentation links and claims. Update the
+[handbook](docs/README.md) when shipped behavior or an owner command changes.
+Label planned behavior. Update the proposal in `platform` when a cross-repo
+decision changes. Use the [PR template](.github/pull_request_template.md),
+including from the CLI. Keep one change per PR and land dependencies first.
+During human review in `tuicr`, treat `issue` comments as blocking and answer
+every other comment.
 
 Commit messages are Conventional Commits (`feat(core): ...`), imperative,
 explaining why and what was verified. Never commit secrets, `.env`, or files

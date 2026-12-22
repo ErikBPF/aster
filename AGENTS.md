@@ -1,7 +1,8 @@
 # AGENTS.md — working in `aster`
 
-Agent-facing rules. They are a subset of `CONTRIBUTING.md`; if the two conflict,
-`CONTRIBUTING.md` wins.
+Apply the global workflow with these Aster-specific rules. Read the
+[contributor guide](CONTRIBUTING.md) first. It takes precedence over this file
+if the repository instructions disagree.
 
 ## Grounding first
 
@@ -25,7 +26,7 @@ and `aster-catalogs` are adapters. `aster-server`, `aster-controller` and
 | RPC service implementation | `crates/server/src/api.rs` |
 | Reconcile behavior | `crates/controller/src/main.rs` |
 | Terminal client | `crates/tui/src/main.rs` |
-| Behavior contract | `crates/<crate>/features/*.feature`; repo conventions in `features/*.feature` |
+| Behavior contract | Beside the [component definition, module interface or implementation](CONTRIBUTING.md#where-behavior-contracts-live) it describes |
 | Unit test | `#[cfg(test)]` in the same file |
 | Integration test | `crates/<crate>/tests/*.rs` |
 
@@ -63,10 +64,15 @@ Report evidence (command + result). If you ran on the remote host, say so.
 
 ## Behavior files
 
-Every behavior change lands with a `.feature` beside the code it validates and a
-test that fails without the change. Scenarios state observable outcomes (status
-codes, files, rows), never implementation detail. An unbound scenario file is a
-draft and must be marked as such in its header comment.
+Follow the [change flow](CONTRIBUTING.md#change-flow) and
+[contract placement rules](CONTRIBUTING.md#where-behavior-contracts-live).
+Trace the [journey](docs/bdd.md) to its owners via `@flow-<name>`. Assert
+observable results such as response status, returned rows and outbound calls.
+
+Use `just bdd-map` to refresh the [index](docs/behavior-index.md) and `just bdd`
+to check the inventory and strict suites. Verify the scenario actually ran
+in its owning runner. Only untouched legacy drafts may remain unbound.
+Use the [PR template](.github/pull_request_template.md) for CLI submissions too.
 
 ## Repository conventions to follow
 

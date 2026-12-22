@@ -1,6 +1,4 @@
-@contract @unautomated
-# Covered by polaris_generic_browse::legacy_namespace_can_open_catalog_details;
-# this Gherkin scenario has no step binding yet.
+@contract @flow-catalogs @legacy-navigation
 Feature: Legacy catalog namespace navigation
 
   Scenario: Legacy namespace names remain navigable

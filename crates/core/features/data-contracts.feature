@@ -1,4 +1,4 @@
-@contract
+@contract @flow-catalogs @flow-assistance
 # Bound: every scenario below runs from crates/core/tests/features.rs, so a
 # failing parse or selection fails `cargo test -p aster-core`.
 Feature: Data contracts

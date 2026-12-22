@@ -1,6 +1,6 @@
 # Behavior contract: the metadata migrations where the schema is not public.
 # Status: bound to tests/db-schema-search-path-postgres.sh (`just db-search-path-check`).
-@contract
+@contract @native
 Feature: Metadata schema resolved through the search path
 
   A deployment may keep its tables in a schema of its own and hold no right to

@@ -1,7 +1,7 @@
 # Repository conventions are themselves a contract: these scenarios are executed
 # by tests/repo-setup.sh, which `just ci` runs. They assert tooling wiring, not
 # product behavior — anything that describes what aster does belongs in
-# crates/<crate>/features/.
+# its owning crate.
 @contract
 Feature: Repository conventions and starting setup
 
@@ -18,6 +18,7 @@ Feature: Repository conventions and starting setup
   Scenario: One command is the gate
     When a contributor runs the gate
     Then it checks formatting, lints, tests, behavior contracts and the repository contract
+    And the gate rejects missing, empty, skipped or swapped runner summaries
     And the devenv test entry point runs the same gate
 
   Scenario: The gate also runs on every push and pull request
@@ -32,7 +33,8 @@ Feature: Repository conventions and starting setup
 
   Scenario: Behavior contracts sit next to their code
     Then every feature file declares a Feature and at least one Scenario
-    And crate behavior files live under crates/<crate>/features/
+    And the inventory discovers contracts at crate roots, beside code and in legacy features directories
+    And duplicate scenario titles within one feature fail the inventory check
     And repository conventions live under features/
 
   Scenario: The local stack is declared and starts

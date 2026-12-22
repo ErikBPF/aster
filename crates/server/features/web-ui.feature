@@ -1,4 +1,4 @@
-@contract
+@contract @flow-notebooks
 # Behavior contract for the server-rendered shell.
 #
 # Bound to `crates/server/tests/contracts.rs`, which drives the router in

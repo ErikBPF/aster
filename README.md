@@ -9,6 +9,8 @@ Aster is a Git-backed SQL notebook with a web editor and terminal client.
 It browses catalogs, runs queries through configured engines, records an audit
 trail, and offers personal AI helpers with private notebook chat.
 
+[Explore the architecture through five user journeys](docs/bdd.md) or [find a module contract](docs/behavior-index.md).
+
 **Release:** [0.1.8](docs/releases/v0.1.8.md) shows the signed-in user's pretty
 name in the header instead of the pairwise OIDC subject, and lets the catalog
 tree be navigated through nested namespaces to the tables at the leaf. It keeps

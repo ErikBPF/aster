@@ -1,5 +1,4 @@
-# Draft Gherkin (no step runner). Executable router coverage is provided by
-# the oidc_callback_* tests in tests/ai_registration.rs, observed RED then GREEN.
+@contract @flow-service @oidc-browser
 Feature: Browser-bound OIDC login
   Scenario: A callback cannot redeem another browser's pending login
     Given an initiating browser has a short-lived HttpOnly SameSite Lax binding cookie

@@ -1,4 +1,4 @@
-@contract @odcs-s6-bound
+@contract @flow-catalogs @odcs-s6-bound
 # Bound to real isolated HTTPS adapter captures and server registration-to-wire checks.
 # Assertion RED was observed before fixes; this binding was added afterwards.
 # These fixtures do not authorize or prove live-provider activation (Q6).

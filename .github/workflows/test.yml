@@ -106,7 +106,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: bash tests/check-bdd.sh cargo test --workspace
 
       # Saved regardless of the job outcome: a red gate must still seed the
       # cache, which is exactly the case the combined action cannot cover.
