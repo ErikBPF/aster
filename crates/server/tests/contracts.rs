@@ -533,14 +533,14 @@ impl Contract {
             ),
             nested: false,
             deep: 0,
-            child_requests: Arc::clone(&self.deep_requests),
+            child_requests: Arc::new(Mutex::new(Vec::new())),
         }));
         if let Some(extra) = &self.extra_bound_catalog {
             catalogs.register(Arc::new(StubCatalog {
                 id: CatalogId::new(extra.clone()),
                 nested: false,
                 deep: 0,
-                child_requests: Arc::clone(&self.deep_requests),
+                child_requests: Arc::new(Mutex::new(Vec::new())),
             }));
         }
         if let Some(nested) = &self.nested_catalog {
@@ -548,7 +548,7 @@ impl Contract {
                 id: CatalogId::new(nested.clone()),
                 nested: true,
                 deep: 0,
-                child_requests: Arc::clone(&self.deep_requests),
+                child_requests: Arc::new(Mutex::new(Vec::new())),
             }));
         }
         if let Some((deep_id, levels)) = &self.deep_catalog {
