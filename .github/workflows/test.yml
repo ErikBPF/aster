@@ -23,6 +23,10 @@ jobs:
     # a Playwright Chromium for the S7 browser contract, so the job needs no
     # scale set and no privileged image.
     runs-on: ubuntu-latest
+    # Incremental compilation writes per-run scratch under target/debug that is
+    # useless to a later run and large, so the cached tree stays lean without it.
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
       # Pinned to a commit SHA: a moving tag would let the gate change under us.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -46,17 +50,24 @@ jobs:
           python3 -m pip install --user --break-system-packages playwright
           python3 -m playwright install --with-deps chromium
 
-      # The downloaded crate sources, not the compiled tree. A clean debug build
-      # of this workspace is about 23 GB and a repository has 10 GB of cache in
-      # total, so a `target/` entry cannot be stored; the registry and the git
-      # database are what fit. The key carries the lockfile and the toolchain, so
-      # a dependency or toolchain change refreshes the entry and an ordinary
-      # source change is a hit.
+      # Two caches, because they differ in size and in who may seed them.
       #
-      # restore/save are split rather than the combined `actions/cache` action:
-      # the combined action saves in a post step gated on `success()`, so a
-      # failing gate never seeds the cache. `actions/cache/save` with
-      # `if: always()` saves whatever the job outcome.
+      # The crate registry (downloaded sources, ~330 MB compressed) is small
+      # enough for every branch to seed. restore/save are split rather than using
+      # the combined `actions/cache` action: that one saves in a post step gated
+      # on `success()`, so a failing gate would never seed it. `actions/cache/save`
+      # with `if: always()` saves whatever the job outcome.
+      #
+      # The compiled target is what actually costs time. A clean debug tree of
+      # this workspace compresses to about 3.4 GB — 12.7 GB uncompressed, measured
+      # through `zstd -3`, which is the shape the action uploads — and a
+      # repository gets 10 GB of cache in total, so it fits. The note that used to
+      # stand here said it could not: that compared uncompressed bytes against a
+      # limit the action reports compressed.
+      #
+      # The key carries the lockfile and the toolchain, so a dependency or
+      # toolchain change misses; `restore-keys` then still gives a partial hit and
+      # cargo recompiles only what changed.
       - name: Restore cargo cache
         id: cargo-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -67,6 +78,19 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-v1-
+
+      # Cache entries are scoped to the branch that created them, so one
+      # multi-gigabyte entry per pull request would fill the 10 GB budget with
+      # duplicates and evict everything else. Every branch restores this one; only
+      # the default branch saves it (see the save step below).
+      - name: Restore target cache
+        id: target-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-target-v1-
 
       # `rust-toolchain.toml` pins the channel and its components, so rustup
       # installs the right toolchain on the first cargo call and the job needs no
@@ -96,3 +120,15 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      # Default branch only, deliberately: a branch-scoped 3.4 GB entry saved by
+      # every pull request would evict the shared entries. A pull request restores
+      # the default branch's entry, so it still compiles only what it changed.
+      # Saved whatever the gate outcome, so a red main still seeds the tree the
+      # next pull request compiles against.
+      - name: Save target cache
+        if: always() && github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: target/debug
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}

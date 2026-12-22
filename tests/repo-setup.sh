@@ -66,6 +66,12 @@ check "the test workflow cancels an in-flight run of the same ref" \
   contains .github/workflows/test.yml 'cancel-in-progress: true'
 check "the test workflow installs the protoc the build scripts need" \
   contains .github/workflows/test.yml 'protobuf-compiler'
+check "the test workflow caches the compiled target" \
+  contains .github/workflows/test.yml "path: target/debug"
+# A branch-scoped multi-gigabyte entry per pull request would evict the shared
+# caches, so the target must be seeded by the default branch only.
+check "the test workflow saves the compiled target from the default branch only" \
+  bash -c 'grep -A2 "name: Save target cache" .github/workflows/test.yml | grep -q "refs/heads/main"'
 check "the test workflow installs the browser the S7 contract drives" \
   contains .github/workflows/test.yml 'playwright install'
 check "every workflow action is pinned to a full commit SHA" \
