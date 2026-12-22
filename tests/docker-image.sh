@@ -83,15 +83,18 @@ dependency_layer_first() {
   '
 }
 
-# The source-layer build runs after both source copies.
+# The source-layer build runs after BOTH source copies. Tracking whichever copy
+# came last in file order is not enough: with the crates copy moved below the
+# build, the migrations copy alone would satisfy it, and the guarded build would
+# then touch and rebuild the stubs.
 source_layer_after_copies() {
   printf '%s\n' "$logic" | awk '
-    /^COPY crates \.\/crates/ { last_copy = NR }
-    /^COPY migrations \.\/migrations/ { last_copy = NR }
+    /^COPY crates \.\/crates$/ { crates_copy = NR }
+    /^COPY migrations \.\/migrations$/ { migrations_copy = NR }
     /^RUN/ && /cargo build/ && /-p aster-server -p aster-controller/ {
-      if (last_copy && NR > last_copy) found = 1
+      if (crates_copy && migrations_copy && NR > crates_copy && NR > migrations_copy) found = 1
     }
-    END { exit found ? 0 : 1 }
+    END { exit (crates_copy && migrations_copy && found) ? 0 : 1 }
   '
 }
 
