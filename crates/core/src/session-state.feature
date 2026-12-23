@@ -1,4 +1,4 @@
-@contract
+@contract @flow-service
 Feature: Shared session and handshake state
 
   Sessions are opaque ids looked up in a store that every container shares

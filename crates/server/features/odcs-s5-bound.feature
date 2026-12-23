@@ -1,4 +1,4 @@
-@contract @odcs-s5-bound
+@contract @flow-assistance @odcs-s5-bound
 # Bound to actual router calls and certificate-verified HTTPS helper captures.
 # Q5 refusal/omission/replay policies explicitly accepted 2026-10-01.
 Feature: Selected contract semantics in bounded query assistance

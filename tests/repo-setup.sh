@@ -53,7 +53,7 @@ check "the test workflow runs the commands the gate runs" \
     set -euo pipefail
     grep -Fq "cargo fmt --all -- --check" .github/workflows/test.yml
     grep -Fq "cargo clippy --workspace --all-targets -- -D warnings" .github/workflows/test.yml
-    grep -Fq "cargo test --workspace" .github/workflows/test.yml
+    grep -Fq "bash tests/check-bdd.sh cargo test --workspace" .github/workflows/test.yml
   '
 check "the test workflow restores the cargo cache and saves it whatever the outcome" \
   bash -c '
@@ -124,15 +124,29 @@ check "every workflow action is pinned to a full commit SHA" \
   '
 
 # --- contracts sit next to their code ---------------------------------------
-check "the features recipe covers root and crate contracts" \
-  bash -c 'grep -q "features/\*.feature" justfile && grep -q "crates/\*/features/\*.feature" justfile'
-for file in features/*.feature crates/*/features/*.feature; do
-  check "${file} declares a Feature" contains "$file" '^Feature:'
-  check "${file} declares at least one Scenario" contains "$file" 'Scenario'
-done
-for crate in core engines catalogs server controller tui; do
-  check "crates/${crate}/features exists" test -d "crates/${crate}/features"
-done
+check "the features recipe covers root, legacy and colocated contracts" \
+  bash -c '
+    set -euo pipefail
+    count=$(find features crates -type f -name "*.feature" | wc -l)
+    just features | grep -Fx "features OK: $count file(s)"
+  '
+
+# Use a fixed miniature index so the two runners always have distinct totals.
+check_bdd_reports() (
+  local wrapper="$PWD/tests/check-bdd.sh" fixture
+  fixture=$(mktemp -d) || exit 1
+  trap 'rm -rf "$fixture"' EXIT
+  cd "$fixture" && mkdir docs || exit 1
+  printf '%s\n' '| x | module | core | a | 1 |' '| x | journey | server | b | 2 |' >docs/behavior-index.md
+  report() { bash "$wrapper" printf '%s\n' "$@"; }
+  local core='1 scenario (1 passed)' server='2 scenarios (2 passed)'
+  report 'BDD_RUNNER core' "$core" 'BDD_RUNNER server' "$server" || exit 1
+  if report 'BDD_RUNNER core' "$server" 'BDD_RUNNER server' "$core"; then exit 1; fi
+  if report 'BDD_RUNNER core' "$core" 'BDD_RUNNER server' '2 scenarios (1 passed, 1 skipped)'; then exit 1; fi
+  if report 'BDD_RUNNER core' "$core" 'BDD_RUNNER server' '0 scenarios'; then exit 1; fi
+  if report 'BDD_RUNNER core' "$core"; then exit 1; fi
+)
+check "BDD summaries reject swapped, skipped, empty and missing runners" check_bdd_reports
 
 # --- local stack -------------------------------------------------------------
 check "docker-compose.yml declares postgres, server and controller" \

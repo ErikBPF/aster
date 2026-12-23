@@ -1,7 +1,7 @@
 # Behavior contract: the server forwards a session token to a protected catalog.
 # Status: bound to crates/server/tests/protected_catalog.rs
 # (`cargo test -p aster-server --test protected_catalog`).
-@contract
+@contract @native
 Feature: Protected catalog session token forwarding
 
   A catalog marked protected browses with the signed-in user's provider token.

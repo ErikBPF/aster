@@ -4,7 +4,7 @@
 # request on the same route and asserts the response is a gRPC-framed protobuf
 # naming the same engine (a real client-level gRPC check stays in the
 # `grpcurl` smoke documented in the README).
-@contract
+@contract @flow-compute
 Feature: Multiprotocol RPC surface
 
   Background:

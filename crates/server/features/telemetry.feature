@@ -1,4 +1,4 @@
-@contract
+@contract @flow-service
 Feature: Traces and metrics
   # The metrics listener is deliberately separate from the public router and
   # unauthenticated: Prometheus cannot carry a session cookie, so the port is

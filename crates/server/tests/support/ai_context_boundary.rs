@@ -442,7 +442,7 @@ pub async fn state(capture: &Capture) -> AppState {
     }
 }
 
-fn metadata(
+pub fn metadata(
     state: &mut AppState,
     protected: bool,
     mixed: bool,
@@ -513,11 +513,11 @@ pub async fn request(app: &Router, path: &str, cookie: &str, body: Value) -> (u1
         .unwrap(),
     )
 }
-fn turn() -> Value {
+pub fn turn() -> Value {
     json!({"notebook":"base", "helper":"go", "prompt":"Explain orders and hidden", "expectedRevision":"0"})
 }
-const SEND: &str = "/aster.v1.Aster/SendMessage";
-const COOKIE: &str = "aster_subject=alice; aster_roles=editor";
+pub const SEND: &str = "/aster.v1.Aster/SendMessage";
+pub const COOKIE: &str = "aster_subject=alice; aster_roles=editor";
 
 pub async fn denied_metadata() {
     let cap = capture().await;

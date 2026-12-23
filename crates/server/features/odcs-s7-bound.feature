@@ -1,4 +1,4 @@
-@contract @odcs-s7-bound
+@contract @flow-catalogs @odcs-s7-bound
 Feature: Contract context supports manual query review without execution
   Scenario: Authorized contract browsing survives denied observations
     Then S7 browser preserves admitted meaning and clears revoked context

@@ -1,4 +1,4 @@
-@contract
+@contract @flow-notebooks
 Feature: Working state per subject
 
   Where a user left off - the notebook, the cell and the engine they were on -

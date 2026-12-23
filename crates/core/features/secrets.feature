@@ -1,7 +1,7 @@
 # Contract for the secret provider port (crates/core/src/secrets.rs).
 # Executed by crates/core/tests/features.rs against the in-memory provider; the
 # environment provider has its own unit tests in that module.
-@contract
+@contract @flow-service
 Feature: Secret resolution
   A secret lives wherever the deployment put it — an ExternalSecret in
   Kubernetes, the shell for a local run. The process asks a provider for a key

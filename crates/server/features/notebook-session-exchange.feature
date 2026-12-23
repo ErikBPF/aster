@@ -1,4 +1,4 @@
-@contract
+@contract @flow-notebooks
 Feature: Notebook session exchange
 
   The notebook sidebar conversation discusses the whole notebook. It reaches

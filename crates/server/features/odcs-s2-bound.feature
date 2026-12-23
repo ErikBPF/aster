@@ -1,4 +1,4 @@
-@contract @odcs-s2-bound
+@contract @flow-catalogs @odcs-s2-bound
 Feature: Internal compiled ODCS intake and lossless identity
   Scenario: Compiled intake needs no author files
     Then compiled artifact preservation and manifest selection pass without author files

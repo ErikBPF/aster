@@ -1,4 +1,4 @@
-@contract @odcs-s3-bound
+@contract @flow-catalogs @odcs-s3-bound
 # Bound to actual Connect route assertions in support/odcs_resolution.rs.
 Feature: Contract reads preserve admission and separate physical evidence
   Scenario: Colliding table names do not select the first catalog

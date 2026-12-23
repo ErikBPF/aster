@@ -1,4 +1,4 @@
-@contract
+@contract @flow-compute
 Feature: Authorization decides what a principal may do
 
   Every request resolves a principal once, then asks one policy function. The

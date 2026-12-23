@@ -1,4 +1,4 @@
-@contract
+@contract @flow-notebooks
 Feature: Notebooks serialize as a diff-friendly text file
 
   A notebook is one text file in git: a header line, a title, then one block per

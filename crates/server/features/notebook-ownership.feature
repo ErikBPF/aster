@@ -1,5 +1,5 @@
 # V2a behavior contract, bound to crates/server/tests/contracts.rs.
-@contract @notebook-ownership
+@contract @flow-notebooks @notebook-ownership
 Feature: Legacy notebook ownership and stale-write protection
 
   Scenario: Unassigned legacy content stays read-only

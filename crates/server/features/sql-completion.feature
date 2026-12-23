@@ -2,7 +2,7 @@
 # Status: bound to `crates/server/tests/contracts.rs`, which drives the router in
 # process against a stub catalog. The browser side (the dropdown) is exercised
 # manually; these scenarios pin what the server offers it.
-@contract
+@contract @flow-catalogs
 Feature: SQL completion
   The editor asks the server what can follow the token under the caret, so a
   caller does not have to remember whether a name needs a catalog qualifier:
