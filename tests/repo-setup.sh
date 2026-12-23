@@ -110,6 +110,52 @@ check "the test workflow saves the compiled target" \
 # request, which is the thrash the condition exists to prevent.
 check "the compiled target is saved by the default branch only" \
   save_requires_default_branch
+
+# The `key:` of a named cache step, whitespace-normalised so the restore and the
+# save can be compared as expressions.
+cache_step_key() {
+  awk -v want="$1" '
+    $0 ~ "^      - name: " want "$" { inside = 1; next }
+    inside && /^      - name:/ { exit }
+    inside && /^ *key:/ {
+      line = $0
+      sub(/^ *key: */, "", line)
+      gsub(/[[:space:]]+/, " ", line)
+      sub(/ $/, "", line)
+      print
+      exit
+    }
+  ' .github/workflows/test.yml
+}
+
+# The target cache key must be one expression across the restore and the save,
+# must not follow the lockfile, and must follow the toolchain. The lockfile is the
+# trap: a release bumps the workspace version there, and a key that followed it
+# wrote a second multi-gigabyte entry per release until two entries exceeded the
+# repository's whole cache budget. The toolchain does change the compiled output,
+# so it stays in the key.
+target_cache_keys_match() {
+  local restore save
+  restore=$(cache_step_key "Restore target cache")
+  save=$(cache_step_key "Save target cache")
+  [ -n "$restore" ] && [ "$restore" = "$save" ]
+}
+target_cache_key_ignores_the_lockfile() {
+  case "$(cache_step_key "Save target cache")" in
+    "" | *Cargo.lock*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+target_cache_key_follows_the_toolchain() {
+  case "$(cache_step_key "Save target cache")" in
+    *rust-toolchain.toml*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+check "the target cache restore and save carry the same key" target_cache_keys_match
+check "the target cache key is stable across lockfile-only changes" target_cache_key_ignores_the_lockfile
+check "the target cache key follows the toolchain" target_cache_key_follows_the_toolchain
 check "the test workflow installs the browser the S7 contract drives" \
   contains .github/workflows/test.yml 'playwright install'
 check "every workflow action is pinned to a full commit SHA" \

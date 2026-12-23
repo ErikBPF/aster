@@ -27,6 +27,7 @@ Feature: Repository conventions and starting setup
     And it installs the browser the contract harness drives
     And it restores the cargo cache before the gate and saves it whatever the outcome
     And it caches the compiled target, which only the default branch seeds
+    And its target cache key is shared by the restore and the save, stays stable across lockfile-only releases and follows the toolchain
     And every action it uses is pinned to a full commit SHA
     And it cancels an in-flight run of the same ref
 

@@ -65,9 +65,21 @@ jobs:
       # stand here said it could not: that compared uncompressed bytes against a
       # limit the action reports compressed.
       #
-      # The key carries the lockfile and the toolchain, so a dependency or
-      # toolchain change misses; `restore-keys` then still gives a partial hit and
-      # cargo recompiles only what changed.
+      # The key carries the toolchain but NOT `Cargo.lock`. It used to carry the
+      # lockfile too, on the reasoning that a dependency change should miss; but
+      # every release bumps the workspace version in `Cargo.lock`, which rotated
+      # the key, and the save below runs whenever the restore was not an exact
+      # hit. So each release wrote a second multi-gigabyte entry beside the first
+      # -- 4.5 GB and then 8 GB, which exceeds the repository's 10 GB budget on
+      # their own. A dependency change does not need a new key: cargo fingerprints
+      # what changed and recompiles it in place, which is what the `restore-keys`
+      # fallback bought anyway.
+      #
+      # A stable key keeps exactly one entry. The cost is that the entry stops
+      # refreshing once it exists (the save is gated on a non-exact hit), so a
+      # material dependency change recompiles from the same tree instead of a
+      # fresh one. Bump the `v` suffix in the key to force that refresh -- that
+      # suffix is the manual lever.
       - name: Restore cargo cache
         id: cargo-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -88,9 +100,9 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target/debug
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-v2-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-cargo-target-v1-
+            ${{ runner.os }}-${{ runner.arch }}-cargo-target-v2-
 
       # `rust-toolchain.toml` pins the channel and its components, so rustup
       # installs the right toolchain on the first cargo call and the job needs no
@@ -131,4 +143,4 @@ jobs:
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: target/debug
-          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-v1-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-target-v2-${{ hashFiles('rust-toolchain.toml') }}
