@@ -21,7 +21,7 @@ Feature: Repository conventions and starting setup
     And the gate rejects missing, empty, skipped or swapped runner summaries
     And the devenv test entry point runs the same gate
 
-  Scenario: The gate also runs on every push and pull request
+  Scenario: The gate runs on every pull request and pushes to the default branch
     Then the test workflow runs the formatting, lint and test commands the gate runs
     And it runs on every pull request, not a path-filtered subset
     And it runs on a push only for the default branch, so a branch with a pull request open is not gated twice
