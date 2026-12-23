@@ -48,7 +48,7 @@ Release carrying the Terraform-managed access policy and the base-path fix.
   settings selects legacy mode, so a deployment that does not mount a policy is
   unchanged. See
   [`docs/deploy.md`](docs/deploy.md#terraform-managed-access) and
-  `crates/server/features/terraform-access.feature`.
+  `crates/server/src/terraform-access.feature`.
 - The *Admin* tab appears only for a caller the loaded policy marks as an
   administrator; the page states the revision and is read-only by construction.
 

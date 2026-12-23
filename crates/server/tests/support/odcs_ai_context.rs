@@ -140,8 +140,8 @@ impl CurrentIdentityProvider for Authority {
     }
 }
 
-struct TestDatabase {
-    url: String,
+pub(super) struct TestDatabase {
+    pub(super) url: String,
     container: Option<String>,
 }
 impl TestDatabase {
@@ -152,6 +152,11 @@ impl TestDatabase {
                 container: None,
             };
         }
+        Self::isolated()
+    }
+
+    /// Always allocate a fresh local database, regardless of metadata URL overrides.
+    pub(super) fn isolated() -> Self {
         let name = format!(
             "aster-odcs-s5-test-{}",
             aster_core::new_sid().unwrap().to_lowercase()

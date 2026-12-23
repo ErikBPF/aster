@@ -71,10 +71,10 @@ async fn query(app: &Router, sid: &str, connect: bool, sql: &str) -> (StatusCode
         request = request.header("connect-protocol-version", "1");
     }
     let body = if connect {
-        json!({"engine":"trino-protected", "catalogContext":"polaris",
+        json!({"engine":"east", "catalogContext":"sales",
                "sql":sql})
     } else {
-        json!({"engine":"trino-protected", "catalog_context":"polaris",
+        json!({"engine":"east", "catalog_context":"sales",
                "sql":sql})
     };
     let response = app
@@ -101,11 +101,11 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
     };
     let mut engines = EngineRegistry::new();
     engines.register(Arc::new(
-        TrinoEngine::new_authenticated("trino-protected", &endpoint, None, delegation.clone())
+        TrinoEngine::new_authenticated("east", &endpoint, None, delegation.clone())
             .expect("fixture Trino delegation"),
     ));
     let mut catalogs = CatalogRegistry::new();
-    catalogs.register(Arc::new(RegisteredCatalog(CatalogId::new("polaris"))));
+    catalogs.register(Arc::new(RegisteredCatalog(CatalogId::new("sales"))));
     let grants = Arc::new(InMemoryGrants::new());
     let sessions = Arc::new(InMemorySessions::new(3600));
     let now = SystemTime::now()
@@ -154,7 +154,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
             bind: String::new(),
             base_path: String::new(),
             engines: vec![EngineConfig {
-                id: "trino-protected".into(),
+                id: "east".into(),
                 kind: "trino".into(),
                 endpoint,
                 routing_group: None,
@@ -162,7 +162,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
                 credential: None,
             }],
             catalogs: vec![CatalogConfig {
-                id: "polaris".into(),
+                id: "sales".into(),
                 kind: "polaris".into(),
                 endpoint: "fixture".into(),
                 catalog: Some("v3b1b_catalog".into()),
@@ -171,13 +171,13 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
                 protected: false,
             }],
             catalog_bindings: vec![CatalogBindingConfig {
-                catalog: "polaris".into(),
-                engine: "trino-protected".into(),
+                catalog: "sales".into(),
+                engine: "east".into(),
                 native_catalog: "polaris".into(),
                 policy: BindingPolicy::Protected,
             }],
-            default_engine: Some("trino-protected".into()),
-            default_catalog: Some("polaris".into()),
+            default_engine: Some("east".into()),
+            default_catalog: Some("sales".into()),
         },
         engines,
         catalogs,
@@ -209,7 +209,7 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         metrics: Arc::new(Metrics::new()),
     };
     state.config.validate_catalog_bindings().unwrap();
-    managed_compute::enable(&mut state, "polaris", "trino-protected");
+    managed_compute::enable(&mut state, "sales", "east");
     let app = app(Arc::new(state));
     for connect in [false, true] {
         let sql = "SELECT id, label FROM polaris.sales.orders ORDER BY id";
@@ -228,22 +228,21 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
             result["rows"].clone()
         };
         assert_eq!(rows, json!([[1, "alpha"], [2, "beta"]]));
-        let (status, result) = query(
-            &app,
-            &alice.sid,
-            connect,
+        // managed-access-trino.feature uses the public sales/east pair.
+        // Only the native catalog alias is polaris.
+        for forbidden in [
             "SELECT * FROM tpch.tiny.orders LIMIT 1",
-        )
-        .await;
-        assert_ne!(
-            status,
-            StatusCode::OK,
-            "qualified SQL bypassed Trino policy"
-        );
-        assert!(
-            result.to_string().contains("Access Denied"),
-            "expected Trino denial: {result}"
-        );
+            "SELECT * FROM payroll.hr.salaries",
+        ] {
+            let (status, result) = query(&app, &alice.sid, connect, forbidden).await;
+            assert!(!status.is_success(), "qualified SQL bypassed Trino policy");
+            assert!(
+                result.to_string().contains("Access Denied"),
+                "expected Trino denial: {result}"
+            );
+            assert!(result.get("rows").is_none() && result.get("rowsJson").is_none());
+            assert!(!result.to_string().contains("salary-control"));
+        }
         let (status, result) = query(&app, &bob.sid, connect, sql).await;
         assert_ne!(
             status,
@@ -256,12 +255,12 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         );
     }
     let events = audit.events().await.unwrap();
-    assert_eq!(events.len(), 6);
+    assert_eq!(events.len(), 8);
     assert_eq!(
         events.iter().map(|event| event.ok).collect::<Vec<_>>(),
-        vec![true, false, false, true, false, false]
+        vec![true, false, false, false, true, false, false, false]
     );
     assert!(events
         .iter()
-        .all(|event| event.catalog.as_deref() == Some("polaris")));
+        .all(|event| event.catalog.as_deref() == Some("sales")));
 }

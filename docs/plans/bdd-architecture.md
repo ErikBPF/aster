@@ -84,4 +84,30 @@ Review identified a mismatch between the browser and a draft selection step. The
 
 On `feat/bdd-pilot` based on `2690cff`, the focused server runs for `@catalog-assets-isolation`, `@legacy-navigation` and `@oidc-browser` passed seven scenarios and 28 steps. The catalog journey passed seven steps. An out-of-shell catalog run lacked Playwright. In the project shell, `just ci` passed with 34 core and 125 server Cucumber cases, including all six journey examples, and emitted `BDD_BOUND_OK`. The workspace also reported 389 passing Rust tests and 46 ignored. Two chart renders each skipped one resource during schema validation. Docker and remote test command changes were checked with `just --dry-run` only. No live provider or engine proof follows from this run.
 
-`just bdd-complete` exited 1 with 45 files outside the Cucumber suites. The 315 remaining draft cases span 33 files. The other 12 files have separate checks for 42 cases. Keep this distinction visible while migrating the next capability. Start with [managed access](../../crates/server/features/terraform-access.feature) and its engine handoff. The [MCP draft](../../crates/server/features/ai-mcp-connections.feature) still assumes writable administration. Resolve that assumption against Terraform-only shared settings before implementing its scenarios.
+`just bdd-complete` exited 1 with 45 files outside the Cucumber suites. The 315 remaining draft cases span 33 files. The other 12 files have separate checks for 42 cases. Keep this distinction visible while migrating the next capability. Start with [managed access](../../crates/server/src/terraform-access.feature) and its engine handoff. The [MCP draft](../../crates/server/features/ai-mcp-connections.feature) still assumes writable administration. Resolve that assumption against Terraform-only shared settings before implementing its scenarios.
+
+## Managed access pilot
+
+### Scope and ownership
+
+The previous snapshot at `2690cff` listed 15 draft cases in `crates/server/features/terraform-access.feature`. All original scenario titles and steps moved intact. The [boundary map](../bdd.md#terraform-managed-access) links the active paths. Admin visibility belongs to the server interface. Startup, grant resolution, helper dispatch and revocation have separate contracts next to the server code. The cross-catalog case sits beside its live test definition and runs through the disposable Trino gate. No production behavior or policy setting changed.
+
+### Local checks
+
+In `devenv shell`, `cargo test --workspace --test contracts -- --tags @managed-access` ran 14 scenarios and 65 steps successfully. The [Admin and User bindings](../../crates/server/tests/support/managed_admin.rs) seed a conflicting grant in a fresh PostgreSQL database. They verify page contents, API choices, actual requests and refusal before dispatch. Eight existing backend identity tests passed separately. The [browser fixture](../../tests/access-compute-browser.py) passed with controlled API responses. It does not render the exact router session from the Rust suite.
+
+The first saved-choice test sent a chat without first saving the helper. The preference was absent. The revised setup calls `PutNotebookHelper` and saves the engine before replacing the policy. The same verified session now retries both identifiers against fresh routers. This exercises retained in-memory stores. It does not establish storage durability across a host restart. A seeded pending action remains unreserved and the model receives no further request. Managed startup disables the MCP registry, so this is evidence about the confirmation boundary only.
+
+The [startup test](../../crates/server/tests/support/managed_startup.rs) launches the server with isolated environment variables. A missing policy ends the process even with a configured legacy grant. A valid policy permits readiness without optional registries. The subsequent Admin and chat checks load the same policy bytes in separate router fixtures with synthetic identities. No live Authentik login or Terraform apply ran.
+
+### Engine check and limits
+
+The initial fixture lacked a payroll catalog. A configuration assertion for that catalog failed and passed after adding an in-memory connector. This is fixture evidence. No new product RED is claimed. `just trino-data-policy-validation` passed with a synthetic salary row readable by the fixture administrator. Alice read allowed Iceberg rows and received Trino access denials for payroll and TPCH via REST and Connect. Neither response exposed result rows or the marker. Bob was denied the same Iceberg read. The test verified all eight audit outcomes.
+
+After rebasing onto `9445344`, the inventory has 85 files and 522 cases. Of those, 301 remain drafts. Keep the live test separate from the unfiltered workspace count. Roll back each move with its test binding, inventory entry and links. No production rollback is required.
+
+### Workspace verification
+
+Before the rebase, `just ci` passed with 34 core and 139 server scenarios, including all six journeys. All 712 steps passed. Native tests reported 391 passes and 46 ignored cases. Two chart renders skipped one resource each during schema validation. `just bdd-complete` still fails on 45 files outside direct Cucumber execution. These comprise 32 draft files and 13 files with separate checks, including the new Trino case. The independent review confirmed the 15 original scenarios were preserved verbatim. Chromium verified the updated inventory, filters and search. No production deployment ran.
+
+After rebasing on `d4538f2`, the managed access run passed all 14 cases and 65 steps. The backend identity suite passed all eight tests. The disposable Trino run passed the adapter and route checks, including payroll denial. The compute browser check and the explorer checks passed. The index now records 178 Cucumber cases, 43 cases with separate checks and 301 drafts. These focused runs do not establish a full workspace pass at this revision.
