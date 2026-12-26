@@ -141,8 +141,8 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test features repo-check providers-check local-stack-context-check getting-started-check chart-lint chart-sim-mode-check protected-catalog-chart-check docker-image-check
-    @echo "CI GREEN (fmt + clippy + tests + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + docker image + chart)"
+ci: format-check lint test team-browser-validation ai-registry-browser features repo-check providers-check local-stack-context-check getting-started-check chart-lint chart-sim-mode-check protected-catalog-chart-check docker-image-check
+    @echo "CI GREEN (fmt + clippy + tests + browser checks + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + docker image + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
 release-check: ci chart-package
@@ -748,7 +748,7 @@ fmt-remote: sync
 # Full gate on the build host.
 remote-ci: sync
     ssh {{host}} 'cd ~/aster && {{remote}} just ci'
-    @echo "REMOTE CI GREEN (fmt + clippy + tests + features + repo + providers)"
+    @echo "REMOTE CI GREEN (fmt + clippy + tests + browser checks + features + repo + providers)"
 
 # Real default/delegated conversation persistence against two disposable databases.
 conversation-postgres:

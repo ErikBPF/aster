@@ -71,6 +71,16 @@ Run `cargo test --workspace --test contracts -- --tags @managed-access` in the p
 
 Run `just trino-data-policy-validation` separately for the fifteenth scenario. The [fixture](../tests/trino-data-policy.py) owns its containers and disposable credentials. It checks a permitted payroll read as the fixture administrator before testing Alice's denial. The managed router uses sales on east with polaris as the native catalog. Both REST and Connect must return permitted Iceberg rows and deny the cross-catalog query without returning payroll rows.
 
+## Browser checks
+
+Both `just ci` and the GitHub test workflow run the team and AI registry
+browser checks in addition to the Cucumber suites. Run
+`just team-browser-validation ai-registry-browser` for focused feedback.
+The project shell disables GL in its test Chromium launcher to keep
+headless frames advancing on hosts with GPU drivers. The tests exercise
+DOM events and request payloads. They do not measure GPU rendering or
+contact production providers.
+
 ## From a change request to a failing example
 
 Suppose an editor knows the name of a compute target absent from their picker.

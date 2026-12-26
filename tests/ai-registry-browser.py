@@ -708,12 +708,12 @@ with sync_playwright() as p:
         reset()
         page.get_by_role('button',name='New skill',exact=True).click()
         page.get_by_label('Skill name',exact=True).fill('Keep draft')
-        dismiss=lambda dialog:dialog.dismiss()
-        page.on('dialog',dismiss)
         package={'name':'Replacement','files':[{'path':'SKILL.md','content':'Replace'}]}
-        page.locator('#skill-import').set_input_files({'name':'valid.json','mimeType':'application/json','buffer':json.dumps(package).encode()})
+        page.once('dialog', lambda dialog: dialog.dismiss())
+        with page.expect_event('dialog') as confirmation:
+            page.locator('#skill-import').set_input_files({'name':'valid.json','mimeType':'application/json','buffer':json.dumps(package).encode()})
+        assert confirmation.value.type == 'confirm'
         expect(page.get_by_label('Skill name',exact=True)).to_have_value('Keep draft')
-        page.remove_listener('dialog',dismiss)
         reset()
         page.evaluate("""() => {for(const name of ['text','arrayBuffer']) { const original=Blob.prototype[name]; Blob.prototype[name]=function(){const file=this; return new Promise(resolve=>window.finishImport=()=>original.call(file).then(resolve));}; }}""")
         page.locator('#skill-import').set_input_files({'name':'valid.json','mimeType':'application/json','buffer':json.dumps(package).encode()})

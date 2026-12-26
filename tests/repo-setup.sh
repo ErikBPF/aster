@@ -136,6 +136,13 @@ save_requires_default_branch() {
   [ "$actual" = "$expected" ]
 }
 
+for browser in team-browser ai-registry-browser; do
+  check "CI runs the $browser handoff" step_contains "Browser checks" "python3 tests/$browser.py"
+done
+for recipe in team-browser-validation ai-registry-browser; do
+  check "the local gate runs $recipe" contains justfile "^ci: .* $recipe( |$)"
+done
+
 check "the test workflow restores the compiled target" \
   step_contains "Restore target cache" "path: target/debug"
 check "the test workflow saves the compiled target" \
