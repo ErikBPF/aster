@@ -51,8 +51,6 @@ pub(crate) struct TeamGitTargetRecord {
     pub version: i64,
 }
 
-pub(crate) const METADATA_INIT_LOCK: i64 = 0x4153_5445_524d_4554_i64;
-
 impl PgStore {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
@@ -60,11 +58,11 @@ impl PgStore {
             .connect(url)
             .await
             .map_err(storage)?;
-        // CREATE TABLE IF NOT EXISTS still races across server replicas on an
+        // CREATE TABLE IF NOT EXISTS still races across server and controller processes on an
         // empty database. Serialize bootstrap for this metadata schema.
         let mut tx = pool.begin().await.map_err(storage)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(METADATA_INIT_LOCK)
+            .bind(aster_core::METADATA_INIT_LOCK)
             .execute(&mut *tx)
             .await
             .map_err(storage)?;

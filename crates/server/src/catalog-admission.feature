@@ -1,0 +1,15 @@
+@contract @native @flow-catalogs
+Feature: Admit exact table bindings for inspection
+  @test-catalog_detail_uses_exact_contract_binding
+  Scenario: Only the admitted physical binding supplies comparison evidence
+    Given two catalogs have tables named orders
+    When I open the table in the warehouse catalog
+    Then the contract comparison comes from the exact binding
+    And preview without authorized compute is unavailable
+
+  @test-preview_requires_current_contract_and_grants
+  Scenario: A preview is bound to the still-admitted document
+    Given a mock orders table and an authorized editor
+    When the supplied digest matches the current contract
+    Then the sample includes a mock order
+    And stale digests and revoked grants both return forbidden without sample rows

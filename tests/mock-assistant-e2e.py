@@ -1,4 +1,5 @@
 """Explicit localhost demo: creates a notebook, skill and model; executes synthetic SQL."""
+import csv
 import json
 import os
 import re
@@ -80,11 +81,32 @@ with sync_playwright() as pw:
     assert queries[0]['engine'] == 'mock-local'
     assert result['rows'] and 'Ada Lovelace' in json.dumps(result)
     expect(cell.locator('.out-content')).to_contain_text('Ada Lovelace')
+    def download(label):
+        with page.expect_download() as pending:
+            cell.get_by_role('button', name=label, exact=True).press('Enter')
+        return pending.value.path()
+
+    cell.get_by_label('Filter rows').fill('us-east')
+    with download('Download displayed rows as CSV').open(newline='') as source:
+        rows = list(csv.reader(source))
+    assert [row[1] for row in rows[1:]] == ['Grace Hopper', 'Katherine Johnson']
+    exported = json.loads(download('Download all 6 returned rows as JSON').read_text())
+    assert exported['rows'] == result['rows']
+    cell.get_by_label('Result view').select_option('bar')
+    cell.get_by_label('X column').select_option('1')
+    cell.get_by_label('Y column').select_option('3')
+    assert download('Download chart as PNG').read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
+    cell.get_by_label('View name').fill('Sales by customer')
+    cell.get_by_role('button', name='Pin view', exact=True).press('Enter')
+    assert len(queries) == 1, 'charting and downloads must reuse the returned rows'
     with page.expect_response(lambda r: r.url == base+'/api/notebooks/'+notebook and r.request.method == 'PUT') as saved:
         page.get_by_role('button', name='Save', exact=True).click()
     assert saved.value.ok, 'demo notebook save failed'
     persisted = page.request.get(base+'/api/notebooks/'+notebook)
     assert persisted.ok and persisted.json()['cells'][0]['sql'] == sql
+    view = persisted.json()['cells'][0]['metadata']['resultView']
+    assert view['kind'] == 'bar' and view['name'] == 'Sales by customer'
+    assert 'us-east' not in persisted.text() and 'Ada Lovelace' not in persisted.text()
     page.screenshot(path=str(out/'03-engine-result.png'), full_page=True)
     session = rpc('ListConversations', {'notebook': notebook})['sessions'][0]
     history = rpc('GetConversation', {'notebook': notebook, 'session': session['id']})

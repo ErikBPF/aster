@@ -103,19 +103,74 @@ impl TrinoEngine {
         Ok(token.into())
     }
 
+    async fn execute_delegated(
+        &self,
+        request: QueryRequest,
+        identity: &EngineIdentity,
+        preview: bool,
+    ) -> Result<QueryResult> {
+        let Some((delegation, client)) = &self.delegation else {
+            return Err(CoreError::Unauthorized(
+                "Trino authenticated delegation is not configured".into(),
+            ));
+        };
+        if identity.subject.is_empty()
+            || identity.subject.len() > 256
+            || identity.subject.chars().any(char::is_control)
+        {
+            return Err(CoreError::Unauthorized("invalid Trino subject".into()));
+        }
+        let token = if delegation.passthrough {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs() as i64)
+                .unwrap_or_default();
+            identity
+                .valid_token(now)
+                .ok_or_else(|| {
+                    CoreError::Unauthorized(
+                        "verified engine credential is missing or expired".into(),
+                    )
+                })?
+                .to_string()
+        } else {
+            Self::service_token(delegation)?
+        };
+        let mut headers = statement_headers(&self.info, &request);
+        let user = reqwest::header::HeaderValue::from_str(&identity.subject)
+            .map_err(|_| CoreError::Unauthorized("invalid Trino subject".into()))?;
+        let mut bearer = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| CoreError::Unauthorized("Trino delegation unavailable".into()))?;
+        bearer.set_sensitive(true);
+        headers.insert("X-Trino-User", user);
+        headers.insert(reqwest::header::AUTHORIZATION, bearer);
+        if preview {
+            headers.insert(
+                "X-Trino-Session",
+                PREVIEW_LIMITS.parse().expect("static limits"),
+            );
+        }
+        self.execute_with(request, headers, client, preview).await
+    }
+
     async fn execute_with(
         &self,
         request: QueryRequest,
         headers: reqwest::header::HeaderMap,
         client: &reqwest::Client,
+        preview: bool,
     ) -> Result<QueryResult> {
         let base = self.info.endpoint.trim_end_matches('/');
         let max_rows = request.max_rows.unwrap_or(1000);
+        let mut budget = preview.then_some(1024 * 1024);
+        // Reserve time for DELETE before the preview deadline if a later page stalls.
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(4700);
         let mut payload: serde_json::Value = trino_payload(
             client
                 .post(format!("{base}/v1/statement"))
                 .headers(headers.clone())
                 .body(request.sql),
+            &mut budget,
         )
         .await?;
 
@@ -155,31 +210,31 @@ impl TrinoEngine {
                 }
             }
 
+            let Some(next) = payload.get("nextUri").and_then(|value| value.as_str()) else {
+                break;
+            };
+            let url = engine_endpoint(&self.info, next);
             if truncated {
+                let _ = client.delete(url).headers(headers).send().await;
                 break;
             }
-
-            match payload.get("nextUri").and_then(|value| value.as_str()) {
-                Some(next) => {
-                    payload = trino_payload(
-                        client
-                            .get(engine_endpoint(&self.info, next))
-                            .headers(headers.clone()),
-                    )
-                    .await?;
+            let page = trino_payload(client.get(&url).headers(headers.clone()), &mut budget);
+            payload = if preview {
+                match tokio::time::timeout_at(deadline, page).await {
+                    Ok(Ok(next_page)) => next_page,
+                    _ => {
+                        let _ = client
+                            .delete(url)
+                            .headers(headers)
+                            .timeout(Duration::from_millis(200))
+                            .send()
+                            .await;
+                        return Err(CoreError::Engine("preview page unavailable".into()));
+                    }
                 }
-                None => break,
-            }
-        }
-
-        if truncated {
-            if let Some(next) = payload.get("nextUri").and_then(|value| value.as_str()) {
-                let _ = client
-                    .delete(engine_endpoint(&self.info, next))
-                    .headers(headers)
-                    .send()
-                    .await;
-            }
+            } else {
+                page.await?
+            };
         }
 
         Ok(QueryResult {
@@ -190,8 +245,13 @@ impl TrinoEngine {
     }
 }
 
-async fn trino_payload(request: reqwest::RequestBuilder) -> Result<serde_json::Value> {
-    let response = request
+const PREVIEW_LIMITS: &str = "query_max_scan_physical_bytes=64MB,query_max_run_time=5s";
+
+async fn trino_payload(
+    request: reqwest::RequestBuilder,
+    budget: &mut Option<usize>,
+) -> Result<serde_json::Value> {
+    let mut response = request
         .send()
         .await
         .map_err(|_| CoreError::Engine("Trino request failed".into()))?;
@@ -204,6 +264,21 @@ async fn trino_payload(request: reqwest::RequestBuilder) -> Result<serde_json::V
             response.status().as_u16()
         )));
     }
+    if let Some(bytes) = budget {
+        let mut buffer = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| CoreError::Engine("preview body failed".into()))?
+        {
+            *bytes = bytes
+                .checked_sub(chunk.len())
+                .ok_or_else(|| CoreError::Engine("preview too large".into()))?;
+            buffer.extend_from_slice(&chunk);
+        }
+        return serde_json::from_slice(&buffer)
+            .map_err(|_| CoreError::Engine("invalid Trino response".into()));
+    }
     response
         .json()
         .await
@@ -212,6 +287,10 @@ async fn trino_payload(request: reqwest::RequestBuilder) -> Result<serde_json::V
 
 #[async_trait]
 impl QueryEngine for TrinoEngine {
+    fn sql_dialect(&self) -> &'static str {
+        "Trino SQL. Use date_trunc('month', ts) and LIMIT."
+    }
+
     fn info(&self) -> &EngineInfo {
         &self.info
     }
@@ -242,52 +321,43 @@ impl QueryEngine for TrinoEngine {
         }
     }
 
+    fn supports_preview(
+        &self,
+        policy: aster_core::BindingPolicy,
+        table: &aster_core::TableRef,
+    ) -> bool {
+        self.delegation.is_some()
+            && policy == aster_core::BindingPolicy::Protected
+            && table.namespace_segments.len() == 1
+    }
+
+    async fn execute_preview(
+        &self,
+        request: QueryRequest,
+        identity: Option<&EngineIdentity>,
+    ) -> Result<QueryResult> {
+        let identity =
+            identity.ok_or_else(|| CoreError::Unauthorized("verified identity required".into()))?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.execute_delegated(request, identity, true),
+        )
+        .await
+        .map_err(|_| CoreError::Engine("preview timed out".into()))?
+    }
+
     async fn execute_as_verified(
         &self,
         request: QueryRequest,
         identity: &EngineIdentity,
     ) -> Result<QueryResult> {
-        let Some((delegation, client)) = &self.delegation else {
-            return Err(CoreError::Unauthorized(
-                "Trino authenticated delegation is not configured".into(),
-            ));
-        };
-        if identity.subject.is_empty()
-            || identity.subject.len() > 256
-            || identity.subject.chars().any(char::is_control)
-        {
-            return Err(CoreError::Unauthorized("invalid Trino subject".into()));
-        }
-        let token = if delegation.passthrough {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_secs() as i64)
-                .unwrap_or_default();
-            identity
-                .valid_token(now)
-                .ok_or_else(|| {
-                    CoreError::Unauthorized(
-                        "verified engine credential is missing or expired".into(),
-                    )
-                })?
-                .to_string()
-        } else {
-            Self::service_token(delegation)?
-        };
-        let mut headers = statement_headers(&self.info, &request);
-        let user = reqwest::header::HeaderValue::from_str(&identity.subject)
-            .map_err(|_| CoreError::Unauthorized("invalid Trino subject".into()))?;
-        let mut bearer = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| CoreError::Unauthorized("Trino delegation unavailable".into()))?;
-        bearer.set_sensitive(true);
-        headers.insert("X-Trino-User", user);
-        headers.insert(reqwest::header::AUTHORIZATION, bearer);
-        self.execute_with(request, headers, client).await
+        self.execute_delegated(request, identity, false).await
     }
 
     async fn execute(&self, request: QueryRequest) -> Result<QueryResult> {
         let headers = statement_headers(&self.info, &request);
-        self.execute_with(request, headers, &self.client).await
+        self.execute_with(request, headers, &self.client, false)
+            .await
     }
 }
 
@@ -417,6 +487,14 @@ impl SparkEngine {
 
 #[async_trait]
 impl QueryEngine for SparkEngine {
+    fn sql_dialect(&self) -> &'static str {
+        "Spark SQL. Fully qualify tables. Use date_trunc('MONTH', ts) and LIMIT."
+    }
+
+    fn identifier_quote(&self) -> char {
+        '`'
+    }
+
     fn info(&self) -> &EngineInfo {
         &self.info
     }
@@ -933,6 +1011,14 @@ fn apply_starrocks_line(
 
 #[async_trait]
 impl QueryEngine for StarRocksEngine {
+    fn sql_dialect(&self) -> &'static str {
+        "StarRocks SQL. Use date_trunc('month', ts) and LIMIT."
+    }
+
+    fn identifier_quote(&self) -> char {
+        '`'
+    }
+
     fn info(&self) -> &EngineInfo {
         &self.info
     }
@@ -992,6 +1078,24 @@ impl MockEngine {
 
 #[async_trait]
 impl QueryEngine for MockEngine {
+    fn supports_preview(
+        &self,
+        policy: aster_core::BindingPolicy,
+        table: &aster_core::TableRef,
+    ) -> bool {
+        policy == aster_core::BindingPolicy::Unprotected
+            && table.namespace_segments == ["aster_demo"]
+            && table.name == "orders"
+    }
+
+    async fn execute_preview(
+        &self,
+        request: QueryRequest,
+        _identity: Option<&EngineIdentity>,
+    ) -> Result<QueryResult> {
+        self.execute(request).await
+    }
+
     fn info(&self) -> &EngineInfo {
         &self.info
     }
@@ -1124,6 +1228,77 @@ pub fn engine_from_config(config: &EngineConfig) -> Result<Arc<dyn QueryEngine>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn preview_bounds() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut trino = TrinoEngine::new(
+            "test",
+            format!("http://{}", listener.local_addr().unwrap()),
+            None,
+        );
+        trino.delegation = Some((
+            TrinoDelegationConfig {
+                token_file: String::new(),
+                ca_file: String::new(),
+                passthrough: true,
+            },
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        ));
+        let table = aster_core::TableRef {
+            namespace: "aster_demo".into(),
+            namespace_segments: vec!["aster_demo".into()],
+            name: "orders".into(),
+        };
+        assert!(!trino.supports_preview(aster_core::BindingPolicy::Unprotected, &table));
+        let mock = MockEngine::new("demo", "demo", None);
+        assert!(mock.supports_preview(aster_core::BindingPolicy::Unprotected, &table));
+        assert!(trino.supports_preview(aster_core::BindingPolicy::Protected, &table));
+        let nested = aster_core::TableRef {
+            namespace_segments: vec!["nested".into(), "schema".into()],
+            ..table
+        };
+        assert!(!trino.supports_preview(aster_core::BindingPolicy::Protected, &nested));
+        let request = QueryRequest {
+            sql: "SELECT 1".into(),
+            catalog: None,
+            schema: None,
+            max_rows: Some(50),
+        };
+        assert!(trino.execute_preview(request.clone(), None).await.is_err());
+        let identity = EngineIdentity {
+            subject: "alice".into(),
+            token: Some(aster_core::EngineToken {
+                value: "fixture".into(),
+                expires_at: i64::MAX,
+            }),
+        };
+        let backend = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            let mut headers = Vec::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+                headers.push(line.to_lowercase());
+            }
+            assert!(headers.iter().any(|line| line
+                == "x-trino-session: query_max_scan_physical_bytes=64mb,query_max_run_time=5s"));
+            assert!(headers.iter().any(|line| line == "x-trino-user: alice"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        trino
+            .execute_preview(request, Some(&identity))
+            .await
+            .unwrap();
+        backend.await.unwrap();
+    }
 
     fn engine_config(kind: &str) -> EngineConfig {
         EngineConfig {

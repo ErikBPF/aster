@@ -2,6 +2,9 @@
 //! session and handshake state ports, and the registries that wire plugins
 //! together. No UI, HTTP, or database dependencies live here.
 
+/// Stable metadata bootstrap key shared by all writers, including older servers.
+pub const METADATA_INIT_LOCK: i64 = 0x4153_5445_524d_4554;
+
 pub mod access;
 pub mod audit;
 pub mod auth;

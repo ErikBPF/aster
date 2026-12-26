@@ -581,7 +581,7 @@ fn notebook_body(
              <button type=\"button\" class=\"btn cell-chat-close\">Close</button></div>\
              <div class=\"cell-chat-sessions chat-sessions\" role=\"tablist\" \
              aria-label=\"Cell sessions\"></div>\
-             <p class=\"status cell-chat-note\">This cell only: its SQL and last output, plus material you attach.</p>\
+             <p class=\"status cell-chat-note\">This cell’s SQL and material you attach. Results stay private unless you attach them.</p>\
              <div class=\"cell-chat-attach\"><button type=\"button\" class=\"btn cell-chat-fetch\">Attach notebook summary</button>\
              <textarea class=\"cell-chat-context\" rows=\"2\" maxlength=\"8192\" \
              placeholder=\"Attached notebook material (optional)\"></textarea></div>\

@@ -23,7 +23,7 @@ with sync_playwright() as pw:
     page.route('**/api/catalogs', lambda route: route.fulfill(json=[{'id':'alpha'}, {'id':'beta'}]))
     page.route('**/api/catalogs/alpha/namespaces', lambda route: route.fulfill(json=[{'name':'warehouse.sales'}, {'name':'warehouse.finance'}]))
     page.route('**/api/catalogs/beta/namespaces', lambda route: route.fulfill(status=403, json={'error':'denied'}))
-    page.route('**/api/engines', lambda route: route.fulfill(json=[{'id':'compute-a','kind':'mock','health':'healthy'}, {'id':'compute-b','kind':'mock','health':'unavailable'}]))
+    page.route('**/api/engines*', lambda route: route.fulfill(json=[{'id':'compute-a','kind':'mock','health':'healthy'}, {'id':'compute-b','kind':'mock','health':'unavailable'}]))
     page.goto(base+'/notebooks/sales')
     page.evaluate('autosaveBlocked = true')
     # Shortcut help stays visible; action search lives in notebook overflow.
@@ -137,7 +137,7 @@ with sync_playwright() as pw:
     held[0].fulfill(status=503,json={'error':'unavailable'})
     expect(page.locator('#notebook-data .data-status')).to_contain_text('Catalog choices unavailable')
     assert page.evaluate('notebookContextFromDom()') == {'catalog_context':'alpha','schema':'warehouse.sales'}
-    for route in ['**/api/catalogs', '**/api/catalogs/alpha/namespaces', '**/api/catalogs/beta/namespaces', '**/api/engines']:
+    for route in ['**/api/catalogs', '**/api/catalogs/alpha/namespaces', '**/api/catalogs/beta/namespaces', '**/api/engines*']:
         page.unroute(route)
     page.set_viewport_size({'width':1440,'height':1100})
     page.reload()

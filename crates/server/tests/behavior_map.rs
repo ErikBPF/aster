@@ -106,6 +106,7 @@ fn behavior_map() {
     let mut names = BTreeSet::new();
     let mut journeys = BTreeSet::new();
     let mut details = BTreeSet::new();
+    let mut rust_tests = BTreeMap::new();
     let mut rows = Vec::new();
     let mut totals = BTreeMap::new();
     for file in files {
@@ -134,8 +135,9 @@ fn behavior_map() {
         );
         let tagged = |tag| feature.tags.iter().any(|t| t == tag);
         let bound = matches!(owner, "server" | "core") && feature_binding::executable(&feature);
-        let count = cases(&feature, &path, bound);
-        let (flows, lane) = if bound {
+        let native = tagged("native") && tagged("contract") && !backlog.contains_key(path.as_str());
+        let count = cases(&feature, &path, bound || native);
+        let (flows, lane) = if bound || native {
             let flows: Vec<_> = feature
                 .tags
                 .iter()
@@ -145,7 +147,46 @@ fn behavior_map() {
                 !flows.is_empty(),
                 "{path}: link a journey with @flow-<name>"
             );
-            let lane = if tagged("journey") {
+            let lane = if native {
+                assert!(!tagged("unautomated") && !tagged("journey"));
+                assert_eq!(
+                    feature.scenarios.len(),
+                    count,
+                    "{path}: bind each case separately"
+                );
+                if path == "crates/controller/src/metadata-bootstrap.feature" {
+                    assert_eq!(count, 1);
+                    assert_eq!(
+                        feature.scenarios[0].name,
+                        "Both writers wait for the same schema transaction"
+                    );
+                    "postgres"
+                } else {
+                    for scenario in &feature.scenarios {
+                        let names: Vec<_> = scenario
+                            .tags
+                            .iter()
+                            .filter_map(|tag| tag.strip_prefix("test-"))
+                            .collect();
+                        let [test] = names.as_slice() else {
+                            panic!("{path}: expected one @test- binding")
+                        };
+                        assert!(
+                            !test.is_empty()
+                                && test
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_'))
+                        );
+                        assert!(
+                            rust_tests
+                                .insert(test.to_string(), scenario.name.clone())
+                                .is_none(),
+                            "duplicate binding {test}"
+                        );
+                    }
+                    "rust-bound"
+                }
+            } else if tagged("journey") {
                 assert_eq!(owner, "server");
                 assert_eq!(flows.len(), 1);
                 assert!(
@@ -203,6 +244,10 @@ fn behavior_map() {
             "| {flows} | {lane} | {owner} | [{name}](../{path}) | {count} |"
         )
         .unwrap();
+    }
+    index.push_str("\n## Required native tests\n\n");
+    for (test, scenario) in rust_tests {
+        writeln!(index, "- Rust test `{test}` for {scenario}").unwrap();
     }
     let dest = root.join("docs/behavior-index.md");
     if std::env::var_os("ASTER_WRITE_BDD_INDEX").is_some() {

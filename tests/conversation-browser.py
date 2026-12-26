@@ -45,7 +45,7 @@ with tempfile.TemporaryDirectory(prefix="aster-chat-browser-") as work:
                ASTER_METADATA_STORE="memory", ASTER_STATE_STORE="memory", ASTER_CONVERSATION_STORE="memory",
                ASTER_IDP_KIND="none", ASTER_DEV_LOGIN="1", ASTER_MOCK_ASSISTANT="1", ASTER_NOTEBOOK_DIR=work+"/notebooks",
                ASTER_ENGINES="mock;mock;local", ASTER_CATALOGS="mock;mock;local",
-               ASTER_CATALOG_BINDINGS="mock;mock;mock;unprotected")
+               ASTER_CATALOG_BINDINGS="mock;mock;mock;unprotected", ASTER_GRANTS="alice:mock")
     binary = os.environ.get("ASTER_SERVER_BIN", "target/debug/aster-server")
     with open(work+"/server.log", "w") as log:
         server = subprocess.Popen([str(Path(binary).resolve())], env=env, stdout=log, stderr=log)
@@ -123,6 +123,7 @@ with tempfile.TemporaryDirectory(prefix="aster-chat-browser-") as work:
                     # selected requests are captured by odcs_ai_context on HTTPS.
                     route.continue_(post_data=json.dumps(body))
                 page.route("**/aster.v1.Aster/SendMessage", selected_turn)
+                page.wait_for_function("chatPanel.skillPicker?.ready && chatPanel.skillPicker.defaultsReady")
                 for prompt in ("Remember revenue", "Explain the earlier answer"):
                     page.locator("#chat-prompt").fill(prompt)
                     page.locator("#chat-send").click()
@@ -192,6 +193,7 @@ with tempfile.TemporaryDirectory(prefix="aster-chat-browser-") as work:
                 page.get_by_label("Declared contract", exact=True).select_option(index=1)
                 page.get_by_label("Declared object", exact=True).select_option("/schema/0")
                 expect(page.locator("#contract-preparation")).to_contain_text("orders")
+                page.wait_for_function("document.querySelector('.cell-chat').skillPicker?.defaultsReady && document.querySelector('.cell-chat').skillPicker.ready")
                 first.locator(".cell-chat-prompt").fill("Explain this cell")
                 first.locator(".cell-chat-send").click()
                 expect(first.locator(".cell-chat-status")).to_have_text("Saved.")

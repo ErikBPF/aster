@@ -233,6 +233,12 @@ check_bdd_reports() (
   if report 'BDD_RUNNER core' "$core" 'BDD_RUNNER server' '2 scenarios (1 passed, 1 skipped)'; then exit 1; fi
   if report 'BDD_RUNNER core' "$core" 'BDD_RUNNER server' '0 scenarios'; then exit 1; fi
   if report 'BDD_RUNNER core' "$core"; then exit 1; fi
+  echo '- Rust test `example`' >>docs/behavior-index.md
+  local all=('BDD_RUNNER core' "$core" 'BDD_RUNNER server' "$server")
+  if report "${all[@]}"; then exit 1; fi
+  report "${all[@]}" 'test example ... ok' || exit 1
+  if report "${all[@]}" 'test example ... ok' 'test example ... ok'; then exit 1; fi
+  if report "${all[@]}" 'test example ... ignored'; then exit 1; fi
 )
 check "BDD summaries reject swapped, skipped, empty and missing runners" check_bdd_reports
 

@@ -13,6 +13,10 @@ window.catalogFixture = {pending: {}, failTree: false, holdDetail: false, holdHi
 window.fetch = async (input, options = {}) => {
   const url = new URL(input, location.origin), q = url.searchParams, f = window.catalogFixture;
   const response = (value, status = 200) => new Response(JSON.stringify(value), {status});
+  if (url.pathname === '/api/notebooks/test' && options.method === 'PUT') {
+    f.saved = JSON.parse(options.body);
+    return response({error:'Already exists'}, 409);
+  }
   if (url.pathname === '/api/catalog/docs' && options.method === 'PUT') {
     if (f.saveError) throw new Error('Network unavailable');
     return new Promise(resolve => { f.pending.save = () => resolve(response({})); });
@@ -27,11 +31,22 @@ window.fetch = async (input, options = {}) => {
     return response({tables: [{name: 'orders'}, {name: 'customers'}]});
   }
   if (url.pathname === '/api/catalog/detail') {
+    if (q.get('facet')) {
+      if (q.get('facet') === 'preview' && (options.method !== 'POST' || q.get('expected_digest') !== 'abc')) return response({},403);
+      f.facetCalls = (f.facetCalls || 0) + 1;
+      if (f.unavailable) return response({status:'unavailable'});
+      if (q.get('facet') === 'preview') {
+        return new Response('{"status":"available","engine":"test","columns":[{"name":"id","type":"bigint"}],"rows":[[789],[9007199254740993]],"truncated":true}');
+      }
+      return response({status:'available',source:'test',observedAt:123456,upstream:[{namespaceSegments:['sales'],table:'raw_orders'}],downstream:[{namespaceSegments:['sales'],table:'daily_orders'}]});
+    }
     if (f.holdDetail && q.get('table') === 'orders') return new Promise(resolve => { f.pending.detail = () => resolve(response({error: 'Old selection failed'}, 503)); });
     const entity = {catalog: q.get('catalog'), namespace: q.get('namespace'), table: q.get('table')};
-    return response({entity, level: entity.table ? 'table' : 'catalog', details: {...entity, kind: 'mock'},
+    return response({entity, level: entity.table ? 'table' : 'catalog', details: {...entity, kind: 'mock', semanticView: f.view, previewEngine: 'trino'},
       docs: {enabled: true, markdown: 'Current ' + (entity.table || entity.catalog)}, assets: [],
-      history: {docs: [{oid: 'abc123', message: 'Earlier document', author: 'Alice', date: 'today'}], queries: []}, permissions: {metadata: 'visible', engines: []}});
+      history: {docs: [{oid: 'abc123', message: 'Earlier document', author: 'Alice', date: 'today'}], queries: []}, permissions: {metadata: 'visible', engines: [{granted:true,id:'trino', draftSql:'SELECT * FROM sales.orders LIMIT 50'}],
+        contract:entity.table ? {id:'orders',version:'1',object:'orders',sha256:'abc',pointer:'/schema/0',
+          comparison:f.comparison || {status:'separate_facts',matched:[{declared:{physicalType:'int'},observed:{name:'id',type:'bigint'}}],declaredOnly:[],observedOnly:['amount'],unmappedDeclared:[]}} : null}});
   }
   if (url.pathname === '/api/catalog/docs' && f.holdHistory) return new Promise(resolve => { f.pending.history = () => resolve(response({document: {markdown: 'Old orders document'}})); });
   return response({});
@@ -54,6 +69,121 @@ with sync_playwright() as p:
         page.locator('.catalog-node > .tree-row .tree-toggle').click()
         page.locator('.schema-node > .tree-row .tree-toggle').click()
         expect(page.locator('.table-node')).to_have_count(2)
+
+    def handoff():
+        page.goto('http://aster.test/notebooks/test#contract=abc&object=%2Fschema%2F0')
+        page.set_content("""<details open><section id="contract-context">
+          <select id="contract-selection"></select><select id="contract-object"></select>
+          <details><pre id="contract-document"></pre></details>
+          <div id="contract-preparation"></div><textarea id="contract-draft"></textarea>
+          <div id="contract-review"></div><button id="contract-review-button"></button>
+          <button id="contract-refresh"></button><span id="contract-status"></span>
+          </section></details>""")
+        page.evaluate("""() => {
+          window.fetch = async url => {
+            const replies = {ListContracts:{contracts:[{id:'orders',version:1,target:'lake',sha256:'abc',path:'sales'}]},
+              GetContract:{declared:{schema:[{name:'orders'}]}}, PrepareContractQuery:{object:'/schema/0'}};
+            const value = replies[url.split('/').pop()];
+            return new Response(JSON.stringify({contextJson:JSON.stringify(value)}));
+          };
+        }""")
+        page.add_script_tag(content=(ROOT / 'crates/server/assets/app.js').read_text())
+        button = page.get_by_role('button', name='Use orders contract')
+        expect(button).to_be_visible(timeout=2500)
+        assert page.evaluate('contractForTurn()') == {}
+        button.click()
+        expect(page.locator('#contract-object')).to_have_value('/schema/0')
+        assert page.evaluate('contractForTurn().contractSelection') == dict(path='sales',sha256='abc',object='/schema/0')
+        assert '#' not in page.url
+
+    def semantic_draft():
+        reset()
+        expand()
+        page.evaluate('''catalogFixture.view = {name:'Sales',pack:'shop',
+          measures:[{name:'Sales.count',description:'Orders placed'}],
+          dimensions:[{name:'Sales.month',type:'time'}],segments:[{name:'Sales.paid'}]}''')
+        page.get_by_role('button', name='orders', exact=True).click()
+        expect(page.get_by_label('Measure', exact=True)).to_be_visible(timeout=1500)
+        page.get_by_label('Dimension', exact=True).select_option('Sales.month')
+        page.get_by_label('Time grain').select_option('month')
+        page.get_by_label('Segment', exact=True).select_option('Sales.paid')
+        assert page.get_by_label('Cube draft').evaluate('(el) => JSON.parse(el.textContent)') == {
+            'measures':['Sales.count'], 'timeDimensions':[{'dimension':'Sales.month','granularity':'month'}],
+            'segments':['Sales.paid']}
+        assert page.evaluate('catalogFixture.facetCalls || 0') == 0
+
+    def field_rules():
+        reset()
+        expand()
+        page.evaluate('''catalogFixture.comparison = {
+          status:'separate_facts',
+          matched:[{declared:{name:'orderKey', physicalName:'id', logicalType:'integer',
+            physicalType:'INT', primaryKey:true, primaryKeyPosition:0, required:true,
+            classification:'internal', quality:[{type:'library',metric:'nullCount',mustBe:0}]},
+            observed:{name:'id',type:'bigint'}}],
+          declaredOnly:[{name:'discount',physicalName:'rebate',primaryKey:false,
+            required:false,physicalType:'decimal',classification:'public'}],
+          unmappedDeclared:[{name:'note', logicalType:'string',unique:false,
+            description:'<img src=x onerror=alert(1)>',quality:[{description:'Text only'}]}],
+          observedOnly:['legacy']
+        }''')
+        page.get_by_role('button', name='orders', exact=True).click()
+        pane = page.get_by_role('region', name='ODCS field comparison')
+        expect(pane).to_contain_text('type differs')
+        expect(pane).to_contain_text('legacy')
+        for name, summary, fields in [
+            ('orderKey', ['id', 'INT', 'observed bigint'], ['Logical type integer', 'Primary key true',
+             'Key position 0', 'Required true', 'Classification internal', 'Declared quality (not evaluated)', 'nullCount', '"mustBe":0']),
+            ('discount', ['Declared only', 'rebate'], ['Primary key false', 'Required false',
+             'Physical type decimal', 'Classification public']),
+            ('note', ['No physical mapping'], ['Logical type string', 'Unique false',
+             '<img src=x onerror=alert(1)>', 'Declared quality (not evaluated)', 'Text only'])
+        ]:
+            item = pane.locator('details').filter(has=page.locator('summary', has_text=name))
+            expect(item).to_have_count(1, timeout=1500)
+            for label in summary:
+                expect(item.locator('summary')).to_contain_text(label)
+            item.locator('summary').press('Enter')
+            for label in fields:
+                expect(item).to_contain_text(label, use_inner_text=True)
+        expect(pane.locator('img')).to_have_count(0)
+        assert page.evaluate('catalogFixture.facetCalls || 0') == 0
+
+    def analysis():
+        reset()
+        expand()
+        page.get_by_role('button', name='orders', exact=True).click()
+        expect(page.get_by_role('button', name='Preview', exact=True)).to_be_visible(timeout=1500)
+        expect(page.locator('.detail-pane')).to_contain_text('type differs')
+        expect(page.locator('.detail-pane')).to_contain_text('amount')
+        page.get_by_role('button', name='Preview', exact=True).press('Enter')
+        tab = page.get_by_role('button', name='Preview', exact=True)
+        expect(tab).to_be_focused(timeout=1200)
+        expect(tab).to_have_attribute('aria-pressed', 'true')
+        assert page.evaluate('catalogFixture.facetCalls || 0') == 0
+        expect(page.locator('.detail-pane')).to_contain_text('trino', timeout=1300)
+        page.get_by_role('button', name='Load sample').click()
+        pane = page.locator('.detail-pane')
+        expect(pane).to_contain_text('789')
+        expect(pane.locator('tbody td').last).to_have_text('9007199254740993')
+        expect(pane).to_contain_text('partial')
+        expect(pane.get_by_role('region', name='Table preview')).to_have_attribute('tabindex', '0')
+        page.get_by_role('button', name='Lineage').click()
+        expect(pane).to_contain_text('sales.raw_orders')
+        expect(pane).to_contain_text('sales.daily_orders')
+        expect(pane).not_to_contain_text('789')
+        page.evaluate('catalogFixture.unavailable = true')
+        page.get_by_role('button', name='Lineage').click()
+        expect(pane).to_contain_text('unavailable')
+        expect(pane).not_to_contain_text('raw_orders')
+        page.get_by_role('button', name='Open in notebook').click()
+        page.get_by_label('New notebook ID').fill('test')
+        page.get_by_role('button', name='Create notebook').click()
+        expect(pane).to_contain_text('Already exists')
+        saved = page.evaluate('catalogFixture.saved')
+        assert saved['context'] == {'catalog_context':'lake','schema':'sales'}
+        assert saved['engine'] == 'trino' and saved['cells'][0]['sql'] == 'SELECT * FROM sales.orders LIMIT 50'
+        assert '789' not in str(saved)
 
     def disclosure():
         reset()
@@ -168,7 +298,7 @@ with sync_playwright() as p:
         expect(page.get_by_role('button', name='regional_orders', exact=True)).to_be_visible()
         expect(page.locator('#catalog-detail h1')).to_contain_text('regional_orders')
 
-    for check in (disclosure, retry, pending_disclosure, stale_error, stale_history, save_navigation, save_failure, nested_expansion, flat_deep_link, nested_deep_link):
+    for check in (handoff, semantic_draft, analysis, field_rules, disclosure, retry, pending_disclosure, stale_error, stale_history, save_navigation, save_failure, nested_expansion, flat_deep_link, nested_deep_link):
         try:
             check()
             print('PASS', check.__name__)
@@ -177,4 +307,4 @@ with sync_playwright() as p:
             print('FAIL', check.__name__, str(error).splitlines()[0])
     browser.close()
     assert not failures, 'Failed catalog checks: ' + ', '.join(failures)
-print('catalog-navigation-browser OK: 10 flows')
+print('catalog-navigation-browser OK: 14 flows')

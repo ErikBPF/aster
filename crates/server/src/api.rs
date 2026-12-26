@@ -578,6 +578,7 @@ impl api::Aster for AsterApi {
             (field("catalog_context"), field("schema"))
         };
         let body = crate::QueryBody {
+            preview: false,
             sql: cell.source().to_owned(),
             engine: draft
                 .notebook
@@ -1712,6 +1713,14 @@ impl api::Aster for AsterApi {
             cell: request.cell.as_deref(),
             session: request.session.as_deref(),
             helper: &request.helper,
+            target: request
+                .target
+                .as_option()
+                .map(|target| crate::ai::SqlTarget {
+                    engine: target.engine.clone(),
+                    catalog_context: target.catalog_context.clone(),
+                    schema: target.schema.clone(),
+                }),
             prompt: &request.prompt,
             context: &request.context,
             expected,
@@ -2262,6 +2271,7 @@ impl api::Aster for AsterApi {
                 .map_err(|_| ConnectError::unauthenticated("sign in required"))?;
         let requested = request.to_owned_message();
         let body = crate::QueryBody {
+            preview: false,
             sql: requested.sql.clone(),
             engine: requested.engine.clone(),
             catalog_context: requested.catalog_context.clone(),

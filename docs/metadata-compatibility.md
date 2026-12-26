@@ -90,10 +90,12 @@ for**. Both fit the existing port model; neither needs a new core abstraction in
 3. **`kind=openmetadata` enrichment. — read path done 2026-09-18.** Schemas and tables
    are browsable, with column types (`dataTypeDisplay` preferred) and nullability from
    the column `constraint`. **Decided: OpenMetadata is a source we also read from**, not
-   the system of record, so descriptions/owners/glossary/lineage enrichment stays a
+   the system of record, so descriptions/owners/glossary enrichment stays a
    separate server-side step and the core `TableSchema` is unchanged. Endpoints grounded
    in upstream source: `/v1/databaseSchemas?database=`, `/v1/tables?databaseSchema=&fields=columns`.
-   Contract in `crates/catalogs/features/openmetadata-catalog.feature`.
+   Table lineage is read independently from `/api/v1/lineage/table/{id}` with one
+   hop in each direction. See [table inspection](catalogs-and-compute.md#inspect-a-table)
+   and `crates/catalogs/src/catalog-lineage.feature`.
 4. **Credentials for the read-only providers — open.** Cube API tokens are JWTs signed
    with `CUBEJS_API_SECRET` and OpenMetadata needs a bot token; neither has a home yet
    (`CatalogConfig` carries no secret, and the providers take an optional token only).

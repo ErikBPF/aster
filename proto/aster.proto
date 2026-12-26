@@ -500,6 +500,12 @@ message GetConversationRequest {
   // Specific session id. Absent selects the latest session for the scope.
   optional string session = 5;
 }
+// SQL authoring context. The server resolves the native catalog alias and dialect.
+message SqlTarget {
+  string engine = 1;
+  string catalog_context = 2;
+  string schema = 3;
+}
 message SendMessageRequest {
   string notebook = 1;
   string helper = 2;
@@ -517,6 +523,7 @@ message SendMessageRequest {
   optional McpSelections selected_mcp = 13;
   string tool_confirmation = 14;
   bool cancel_tool_turn = 15;
+  optional SqlTarget target = 16;
 }
 message ListConversationsRequest {
   string notebook = 1;

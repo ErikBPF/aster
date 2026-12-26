@@ -27,4 +27,12 @@ if [[ -z "$expected" || "$actual" != "$expected" ]]; then
   printf 'Incomplete BDD run. Expected counts [%s], got [%s]\n' "$expected" "$actual" >&2
   exit 1
 fi
+# Native scenarios name one exact libtest case each. A filtered, ignored or
+# duplicated test is not an execution of the advertised contract.
+while read -r name; do
+  if [[ $(grep -Fxc "test $name ... ok" "$report") != 1 ]]; then
+    echo "Expected exactly one passing Rust test: $name" >&2
+    exit 1
+  fi
+done < <(awk -F '`' '/^[-] Rust test `/ {print $2}' docs/behavior-index.md)
 echo "BDD_BOUND_OK"

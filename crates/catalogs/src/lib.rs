@@ -745,14 +745,14 @@ impl CubeCatalog {
                 .ok_or_else(|| invalid("Cube views"))?
                 .as_slice(),
         };
-        for members in [cubes.as_slice(), views] {
-            let mut names = HashSet::new();
+        let mut names = HashSet::new();
+        for (is_view, members) in [(false, cubes.as_slice()), (true, views)] {
             for member in members {
                 let name = member["name"]
                     .as_str()
                     .filter(|n| !n.is_empty())
                     .ok_or_else(|| invalid("Cube member"))?;
-                if !names.insert(name) {
+                if !names.insert((is_view || member["type"] == "view", name)) {
                     return Err(invalid("duplicate Cube member"));
                 }
                 for kind in ["measures", "dimensions"] {
@@ -778,15 +778,27 @@ fn cube_members<'a>(
     meta: &'a serde_json::Value,
     namespace: &str,
 ) -> Vec<(&'a str, &'a serde_json::Value)> {
-    meta.get(namespace)
-        .and_then(|value| value.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| Some((item.get("name")?.as_str()?, item)))
-                .collect()
+    // Some Cube versions publish views inline in the cubes array.
+    ["cubes", "views"]
+        .into_iter()
+        .flat_map(|section| {
+            meta[section]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |item| {
+                    let group = if item["type"] == "view" {
+                        "views"
+                    } else {
+                        section
+                    };
+                    if namespace != group {
+                        return None;
+                    }
+                    Some((item["name"].as_str()?, item))
+                })
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// Cube puts measures and dimensions in separate lists; a browser wants one column list.
@@ -812,6 +824,10 @@ fn cube_columns(member: &serde_json::Value) -> Vec<ColumnSchema> {
 
 #[async_trait]
 impl Catalog for CubeCatalog {
+    fn public_semantic_views(&self) -> bool {
+        self.token.is_none()
+    }
+
     fn id(&self) -> &CatalogId {
         &self.id
     }
@@ -853,23 +869,53 @@ impl Catalog for CubeCatalog {
     }
 
     async fn table_schema(&self, table: &TableRef) -> Result<TableSchema> {
+        Ok(self.table_details_as(table, None).await?.0)
+    }
+
+    async fn table_details_as(
+        &self,
+        table: &TableRef,
+        _token: Option<&str>,
+    ) -> Result<(TableSchema, Option<aster_core::catalog::SemanticView>)> {
         let meta = self.meta().await?;
         let member = cube_members(&meta, &table.namespace)
             .into_iter()
             .find(|(name, _)| *name == table.name)
             .map(|(_, member)| member)
             .ok_or_else(|| CoreError::NotFound(format!("unknown cube: {}", table.name)))?;
-        Ok(TableSchema {
-            table: table.clone(),
-            columns: cube_columns(member),
-        })
+        let view = if self.public_semantic_views() && table.namespace == "views" {
+            let mut view: aster_core::catalog::SemanticView =
+                serde_json::from_value(member.clone()).map_err(|_| invalid("Cube view"))?;
+            view.pack = member["meta"]["pack"].as_str().map(str::to_owned);
+            let mut names = HashSet::new();
+            for field in view
+                .measures
+                .iter()
+                .chain(&view.dimensions)
+                .chain(&view.segments)
+            {
+                if field.name.is_empty() || !names.insert(&field.name) {
+                    return Err(invalid("ambiguous Cube view member"));
+                }
+            }
+            Some(view)
+        } else {
+            None
+        };
+        Ok((
+            TableSchema {
+                table: table.clone(),
+                columns: cube_columns(member),
+            },
+            view,
+        ))
     }
 }
 
 /// OpenMetadata as a metadata *source* we read from: schemas become namespaces and
 /// tables become tables, with their columns and nullability. Descriptions, owners,
-/// glossary terms and lineage are richer than our `TableSchema`, so they are not
-/// read here — enriching the UI from this same API is a separate server-side step.
+/// glossary terms stay separate from `TableSchema`. Fetch one hop of recorded
+/// lineage only when explicitly requested.
 ///
 /// `endpoint` is the OpenMetadata base URL; the optional `catalog` is a database
 /// fully-qualified name to restrict the schemas to.
@@ -1079,6 +1125,88 @@ impl Catalog for OpenMetadataCatalog {
                 })
             })
             .collect()
+    }
+
+    async fn table_lineage(
+        &self,
+        table: &TableRef,
+    ) -> Result<Option<aster_core::catalog::TableLineage>> {
+        let namespace = opaque_namespace(&table.namespace_segments)?;
+        let entries = self.tables(namespace).await?;
+        let mut matches = entries.iter().filter(|entry| entry["name"] == table.name);
+        let entity = matches
+            .next()
+            .ok_or_else(|| invalid("missing lineage target"))?;
+        let id = entity["id"]
+            .as_str()
+            .filter(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+            .ok_or_else(|| invalid("invalid lineage ID"))?;
+        let fqn = om_name(entity).ok_or_else(|| invalid("missing table FQN"))?;
+        if matches.next().is_some() || fqn != format!("{namespace}.{}", table.name) {
+            return Err(invalid("ambiguous lineage target"));
+        }
+        let graph: serde_json::Value = Budget::default()
+            .json(
+                self.request(&format!("lineage/table/{id}"))
+                    .query(&[("upstreamDepth", "1"), ("downstreamDepth", "1")]),
+                "OpenMetadata lineage",
+            )
+            .await?;
+        if graph["entity"]["id"] != id
+            || graph["entity"]["fullyQualifiedName"] != fqn
+            || graph["entity"]["type"] != "table"
+        {
+            return Err(invalid("lineage target mismatch"));
+        }
+        let mut nodes = std::collections::HashMap::new();
+        for node in graph["nodes"]
+            .as_array()
+            .ok_or_else(|| invalid("lineage nodes"))?
+        {
+            let node_id = node["id"].as_str().ok_or_else(|| invalid("lineage ID"))?;
+            if nodes.insert(node_id, node).is_some() {
+                return Err(invalid("duplicate lineage ID"));
+            }
+        }
+        let peers = |key: &str, anchor: &str, peer: &str| -> Result<Vec<TableRef>> {
+            let edges = graph[key]
+                .as_array()
+                .ok_or_else(|| invalid("lineage edges"))?;
+            if edges.len() > 128 {
+                return Err(invalid("too many lineage edges"));
+            }
+            let mut result = Vec::new();
+            for edge in edges {
+                if edge[anchor] != id || edge[peer] == id {
+                    continue;
+                }
+                let node = edge[peer]
+                    .as_str()
+                    .and_then(|id| nodes.get(id))
+                    .ok_or_else(|| invalid("missing lineage node"))?;
+                if node["type"] != "table" || node["deleted"] == true {
+                    continue;
+                }
+                let name = node["name"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| invalid("lineage table"))?;
+                let namespace = node["fullyQualifiedName"]
+                    .as_str()
+                    .and_then(|fqn| fqn.strip_suffix(&format!(".{name}")))
+                    .ok_or_else(|| invalid("lineage namespace"))?;
+                result.push(TableRef {
+                    name: name.into(),
+                    namespace: namespace.into(),
+                    namespace_segments: vec![namespace.into()],
+                });
+            }
+            Ok(result)
+        };
+        Ok(Some(aster_core::catalog::TableLineage {
+            upstream: peers("upstreamEdges", "toEntity", "fromEntity")?,
+            downstream: peers("downstreamEdges", "fromEntity", "toEntity")?,
+        }))
     }
 
     async fn table_schema(&self, table: &TableRef) -> Result<TableSchema> {

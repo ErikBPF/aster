@@ -80,7 +80,7 @@ bdd-explore: bdd-map
 
 # Exercise module rules and cross-module journeys without CLI tag filters.
 bdd:
-    bash tests/check-bdd.sh cargo test --workspace --test behavior_map --test features --test contracts
+    bash tests/check-bdd.sh cargo test --workspace --test behavior_map --test features --test contracts --test catalog_quality --test conversations --test odcs_resolution --lib
 
 # Completion requires binding every case, including the legacy inventory.
 bdd-complete:
@@ -433,7 +433,7 @@ require-minikube:
 
 # Start the minikube cluster (podman driver, containerd runtime) and open pod
 # egress to the host network so image pulls and the Spark operator work.
-minikube-start:
+minikube-start profile="local":
     #!/usr/bin/env bash
     set -euo pipefail
     if [ "{{container_engine}}" = "podman" ]; then
@@ -442,6 +442,10 @@ minikube-start:
         if MINIKUBE_ROOTLESS=true minikube status --profile={{minikube_profile}} >/dev/null 2>&1; then
             echo "minikube profile '{{minikube_profile}}' already running"
         else
+            if [ {{quote(profile)}} = sim ] && [ -z "${CONTAINERS_CONF_OVERRIDE:-}" ]; then
+                # Scope the StarRocks thread budget to creation of the simulation node.
+                export CONTAINERS_CONF_OVERRIDE={{quote(sim_example)}}/containers.conf
+            fi
             MINIKUBE_ROOTLESS=true minikube start \
                 --profile={{minikube_profile}} \
                 --driver=podman \
@@ -545,7 +549,7 @@ stack-down profile="local": require-minikube
 
 # One command from a bare host to a running stack: start minikube, build and
 # side-load the server image, then deploy a profile.
-stack-bootstrap profile="local": minikube-start build-minikube
+stack-bootstrap profile="local": (minikube-start profile) build-minikube
     #!/usr/bin/env bash
     set -euo pipefail
     just stack-up {{quote(profile)}}
@@ -749,6 +753,11 @@ fmt-remote: sync
 remote-ci: sync
     ssh {{host}} 'cd ~/aster && {{remote}} just ci'
     @echo "REMOTE CI GREEN (fmt + clippy + tests + browser checks + features + repo + providers)"
+
+# Exercise concurrent startup against disposable PostgreSQL.
+metadata-bootstrap:
+    cargo build --locked -p aster-server -p aster-controller
+    bash tests/metadata-bootstrap.sh
 
 # Real default/delegated conversation persistence against two disposable databases.
 conversation-postgres:
@@ -1205,3 +1214,16 @@ access-ai-validation:
     cargo test -p aster-server --test conversations managed_ai_viewer_with_chat_grant -- --exact | tee "$report"
     grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$report"
     echo ACCESS_AI_OK
+
+result-views-browser:
+    python3 tests/result-views-browser.py
+
+sql-assistance-browser:
+    python3 tests/sql-assistance-browser.py
+
+mcp-test:
+    python3 tests/inbound-mcp.py
+
+[positional-arguments]
+mcp *args:
+    @python3 tools/aster_mcp.py "$@"

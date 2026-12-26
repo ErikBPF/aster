@@ -278,3 +278,32 @@ waiting. A/B inserts SQL above/below; Z/Shift+Z undoes/redoes a cell operation; 
 opens help. Text fields and assistant inputs retain normal typing and their
 existing shortcuts. Repeated mutation keys are ignored. Markdown remains `%md`;
 there are no Y/M type shortcuts.
+
+## Ask about a catalog table
+
+Choose **Ask about this table** on a table with an authorized SQL draft.
+Review the engine and query, then create a personal notebook. The notebook
+stores the query. The assistant opens with an editable question based on
+the saved revision, without running SQL, attaching sample rows or contacting
+the model. Review the engine and SQL in the question before pressing **Send**.
+If you change the notebook first, edit the question to reflect those changes.
+Reopening the notebook normally does not recreate the question.
+
+## Result views
+
+Run a SQL cell, then choose Table, Line, Bar or Scatter. Filter returned
+rows, sort and select visible columns. Pick axes and optionally a series
+for charts. Use an explicit sum for repeated category keys. A view supports
+up to eight series. Pin a named view to keep one configuration per cell.
+Save the notebook and rerun to restore it. Changed column names or types
+require remapping. Local filters and row values stay out of the view settings.
+
+CSV downloads the visible table. JSON includes all returned rows, even hidden
+columns and filtered rows. PNG captures the chart. A truncated result covers
+only the returned sample. Downloads are local copies of already displayed
+data and cannot be recalled. These actions never repeat the query or create
+a database table. Run `just result-views-browser` for the browser checks.
+
+Integers outside JavaScript's safe range are preserved as text in the
+table and downloads. Browsers unable to recover the original digits ask
+for an explicit text cast. Use a smaller numeric scale for chart axes.

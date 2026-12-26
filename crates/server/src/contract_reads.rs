@@ -134,20 +134,7 @@ async fn prepare_inner(
         }
     };
     let comparison = if !bounded && observation["status"] == "observed" {
-        let fields = declared["properties"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let columns = observation["schema"]["columns"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let physical = |field: &Value| field["physicalName"].as_str().map(str::to_owned);
-        json!({"status":"separate_facts",
-            "declaredOnly":fields.iter().filter(|f| physical(f).is_some_and(|name| !columns.iter().any(|c| c["name"] == name))).collect::<Vec<_>>(),
-            "unmappedDeclared":fields.iter().filter(|f| physical(f).is_none()).collect::<Vec<_>>(),
-            "observedOnly":columns.iter().filter(|c| !fields.iter().any(|f| physical(f).is_some_and(|name| c["name"] == name))).map(|c| &c["name"]).collect::<Vec<_>>(),
-            "matched":fields.iter().filter_map(|f| physical(f).and_then(|name| columns.iter().find(|c| c["name"] == name).map(|c| json!({"declared":f,"observed":c,"mapping":"declared physicalName"})))).collect::<Vec<_>>()})
+        compare(declared, &observation["schema"]["columns"])
     } else {
         json!({"status":"unknown"})
     };
@@ -155,6 +142,23 @@ async fn prepare_inner(
         json!({"declared":declared,"contractMeaning":context["declared"]["description"],"provenance":context["provenance"],
         "object":object,"binding":binding,"observation":observation,"comparison":comparison}),
     )
+}
+
+pub(crate) fn compare(declared: &Value, observed: &Value) -> Value {
+    if !observed.is_array() {
+        return json!({"status":"unknown"});
+    }
+    let fields = declared["properties"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let columns = observed.as_array().cloned().unwrap_or_default();
+    let physical = |field: &Value| field["physicalName"].as_str().map(str::to_owned);
+    json!({"status":"separate_facts",
+            "declaredOnly":fields.iter().filter(|f| physical(f).is_some_and(|name| !columns.iter().any(|c| c["name"] == name))).collect::<Vec<_>>(),
+            "unmappedDeclared":fields.iter().filter(|f| physical(f).is_none()).collect::<Vec<_>>(),
+            "observedOnly":columns.iter().filter(|c| !fields.iter().any(|f| physical(f).is_some_and(|name| c["name"] == name))).map(|c| &c["name"]).collect::<Vec<_>>(),
+            "matched":fields.iter().filter_map(|f| physical(f).and_then(|name| columns.iter().find(|c| c["name"] == name).map(|c| json!({"declared":f,"observed":c,"mapping":"declared physicalName"})))).collect::<Vec<_>>()})
 }
 
 fn grants(bundle: &CompiledBundle) -> Result<Grants> {
