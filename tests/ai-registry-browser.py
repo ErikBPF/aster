@@ -13,6 +13,7 @@ window.fetch = async (url, options = {}) => {
   const ok = value => new Response(JSON.stringify(value), {status: 200});
   const fail = () => new Response(JSON.stringify({message: 'Access denied'}), {status: 403});
   const method = String(url).split('/').pop();
+  if (method === 'GetPersonalModelPolicy' && document.body.dataset.managed === 'true') return ok({canRegister: f.allowed});
   if (method === 'GetPersonalModelPolicy') return ok({revision: String(f.revision), subjects: f.admin ? ['alice'] : [], teams: [], canRegister: f.allowed, isAdmin: f.admin});
   if (method === 'PutPersonalModelPolicy') { f.revision++; return ok({...body, revision: String(f.revision), canRegister: true, isAdmin: true}); }
   if (method === 'ListMcpConnections') return ok({configured:true,canManage:f.admin,connections:f.mcpConnections || []});
@@ -52,9 +53,11 @@ with sync_playwright() as p:
     page.route('http://aster.test/**', lambda route: route.fulfill(body=HTML, content_type='text/html'))
     failures = []
 
-    def reset(admin=False, allowed=False, skill=False):
+    def reset(admin=False, allowed=False, skill=False, managed=False):
         page.goto('http://aster.test/settings/llm')
         page.evaluate(FIXTURE)
+        if managed:
+            page.evaluate("document.body.dataset.managed = 'true'")
         page.evaluate('v => Object.assign(aiFixture, v)', {'admin': admin, 'allowed': allowed, 'skills': [SKILL] if skill else [], 'versions': {'skill-1': [SKILL]} if skill else {}})
         page.add_script_tag(content=(ROOT / 'crates/server/assets/app.js').read_text())
         expect(page.get_by_role('heading', name='AI workspace', exact=True)).to_be_visible()
@@ -411,6 +414,15 @@ with sync_playwright() as p:
         assert data['files'][0] == {'path':'SKILL.md','content':'Review SQL'}
         assert 'owner' not in data and 'audience' not in data
 
+    def managed_mcp_is_unavailable():
+        for admin in (False, True):
+            reset(admin=admin, managed=True)
+            page.wait_for_function("aiFixture.calls.some(c => c.url.endsWith('/ListSkills'))")
+            expect(page.get_by_role('tab', name='Administration', exact=True)).to_be_hidden()
+            expect(page.get_by_role('tab', name='Connections', exact=True)).to_be_hidden()
+            expect(page.get_by_role('tab', name='Skills', exact=True)).to_be_visible()
+            assert not page.evaluate("aiFixture.calls.some(c => c.url.endsWith('/ListMcpConnections'))")
+
     def mcp_admin_form_keeps_tokens_private():
         reset(admin=True)
         page.get_by_role('tab',name='Connections',exact=True).click()
@@ -739,7 +751,7 @@ with sync_playwright() as p:
         assert package['sourceRevision']=='1' and package['files'][0]['content']=='Review SQL'
 
     completed = 0
-    for test in (models_deep_link_opens_registration, compact_composer_controls, cell_send_recovers_after_pending_turn, defaults_retry_and_cell_send_recovery, notebook_mcp_controls_and_confirmation, personal_defaults_and_notebook_toggles, export_waits_for_selected_version, malformed_import_matrix_preserves_draft, invalid_utf8_and_surrogates_are_rejected, markdown_and_unicode_byte_boundaries, historical_export_import_round_trip, import_cancel_and_stale_read_preserve_work, file_navigator_groups_paths_and_keeps_selection, asset_paths_preserve_existing_packages, explicit_skill_actions, skill_assets_and_confirmed_delete, skills_versioning, skill_sharing, shared_skill_read_only, personal_permission, personal_token, admin_controls, conversation_pins, picker_loads_history_on_demand, new_skill_discards_pending_read, skill_library_search_and_scope, skill_import_is_private_unsaved_draft, skill_import_rejects_paths_without_losing_draft, pending_read_keeps_newer_edits, hidden_invalid_file_reports_error, historical_export_uses_saved_content, mcp_admin_form_keeps_tokens_private, changing_tool_requires_visible_confirmation, mcp_save_keeps_newer_draft, tool_selection_invalidates_pending_confirmation, connection_loading_clears_previous_tools, exported_text_package_can_be_imported_with_json_escaping):
+    for test in (models_deep_link_opens_registration, managed_mcp_is_unavailable, compact_composer_controls, cell_send_recovers_after_pending_turn, defaults_retry_and_cell_send_recovery, notebook_mcp_controls_and_confirmation, personal_defaults_and_notebook_toggles, export_waits_for_selected_version, malformed_import_matrix_preserves_draft, invalid_utf8_and_surrogates_are_rejected, markdown_and_unicode_byte_boundaries, historical_export_import_round_trip, import_cancel_and_stale_read_preserve_work, file_navigator_groups_paths_and_keeps_selection, asset_paths_preserve_existing_packages, explicit_skill_actions, skill_assets_and_confirmed_delete, skills_versioning, skill_sharing, shared_skill_read_only, personal_permission, personal_token, admin_controls, conversation_pins, picker_loads_history_on_demand, new_skill_discards_pending_read, skill_library_search_and_scope, skill_import_is_private_unsaved_draft, skill_import_rejects_paths_without_losing_draft, pending_read_keeps_newer_edits, hidden_invalid_file_reports_error, historical_export_uses_saved_content, mcp_admin_form_keeps_tokens_private, changing_tool_requires_visible_confirmation, mcp_save_keeps_newer_draft, tool_selection_invalidates_pending_confirmation, connection_loading_clears_previous_tools, exported_text_package_can_be_imported_with_json_escaping):
         try:
             test()
             completed += 1

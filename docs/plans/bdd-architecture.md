@@ -140,3 +140,15 @@ check could read the unchanged draft before the asynchronous file read
 reached its confirmation prompt. Wait for the actual dialog and dismiss
 it once before checking the draft. All 37 flows passed locally with
 `just ai-registry-browser`. The timeout alone cannot establish its cause.
+
+## Managed MCP settings
+
+The [managed registry contract](../../crates/server/src/managed-mcp.feature)
+covers both profiles. Registration was already refused. Chromium first
+showed the legacy Connections control in managed mode. The same assertion
+passed after hiding it and suppressing the registry fetch. This change
+only affects AI settings. Legacy MCP and pending chat turns retain their
+existing behavior. No policy, entitlement or data migration is involved.
+
+The isolated branch passed the behavior map, all 15 `@managed-access`
+scenarios and all 38 flows in `just ai-registry-browser`.

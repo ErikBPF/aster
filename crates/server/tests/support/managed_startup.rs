@@ -183,3 +183,56 @@ async fn registered_by_policy(world: &mut Contract) {
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(f.helper.as_ref().unwrap().seen.lock().unwrap().len(), 1);
 }
+
+#[when("an Admin and a User each try to register an MCP connection")]
+async fn managed_registration(world: &mut Contract) {
+    let f = world.startup.as_ref().unwrap();
+    for group in [ADMIN, USER] {
+        let (app, sid) = f.session(group).await;
+        let body = json!({"id":"analytics","name":"Analytics","url":"https://tools.example.invalid/mcp","auth":"none","enabled":true});
+        let (status, result) =
+            managed_call(&app, &sid, "/aster.v1.Aster/PutMcpConnection", Some(body)).await;
+        assert!(status == StatusCode::FORBIDDEN, "{status}: {result}");
+        let (status, list) = managed_call(
+            &app,
+            &sid,
+            "/aster.v1.Aster/ListMcpConnections",
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        world.mcp_lists.push(list);
+    }
+}
+
+#[then("both requests are refused and neither profile sees connections or management rights")]
+fn no_registry(world: &mut Contract) {
+    assert_eq!(world.mcp_lists.len(), 2);
+    for list in &world.mcp_lists {
+        assert!(list.is_object(), "{list}");
+        assert_ne!(list["configured"], true, "{list}");
+        assert_ne!(list["canManage"], true, "{list}");
+        assert!(
+            list["connections"].as_array().is_none_or(Vec::is_empty),
+            "{list}"
+        );
+    }
+}
+
+#[then("both AI settings pages signal managed access to the browser")]
+async fn managed_pages(world: &mut Contract) {
+    let fixture = world.startup.as_ref().unwrap();
+    for group in [ADMIN, USER] {
+        let (app, sid) = fixture.session(group).await;
+        let request = Request::get("/settings/llm")
+            .header("cookie", format!("aster_session={sid}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains(r#"<body data-managed="true">"#));
+        assert!(html.contains(r#"id="ai-registry""#));
+    }
+}

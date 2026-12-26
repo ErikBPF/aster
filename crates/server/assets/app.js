@@ -4023,6 +4023,7 @@ if (aiRegistry) {
   });
 
   const connectionsPane = tab('Connections', 'ai-connections');
+  tabs.get('ai-connections').trigger.hidden = managedAccess;
   connectionsPane.append(element('h2', 'MCP connections'), element('p', 'Administrators manage remote tool servers and grant access to users or teams. Skills cannot grant tool permissions.', 'status'));
   const mcpList = element('ul', undefined, 'skill-library');
   const mcpStatus = status(connectionsPane, 'mcp-status');
@@ -4053,6 +4054,7 @@ if (aiRegistry) {
   const newMcp = button('New connection', () => editMcp()); newMcp.hidden = true;
   connectionsPane.append(newMcp, button('Refresh connections', () => loadMcp()), mcpList, mcpForm);
   async function loadMcp() {
+    if (managedAccess) return;
     try {
       const response = await aiRpc('ListMcpConnections'); mcpCanManage = !!response.canManage;
       newMcp.hidden = !mcpCanManage; newMcp.disabled = !response.configured;

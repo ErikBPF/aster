@@ -109,6 +109,8 @@ Contract: `crates/server/features/notebook-session-exchange.feature`.
 Results and summaries are bookkeeping, not documents: clearing the store loses
 them and never touches a notebook or a stored conversation.
 
+Terraform-managed profiles have no MCP registry. Both Admin and User follow [managed MCP](../crates/server/src/managed-mcp.feature). The registration and transport providers below apply only to legacy configuration.
+
 `McpStore`: metadata provider (`memory` → `InMemoryMcp`, `postgres` → `PgMcp`), selected in `providers::metadata`; encrypted registrations and revisioned access metadata. Contract: `crates/server/features/ai-mcp-connections.feature` (unbound).
 
 `McpTransport`: `http` → `HttpMcp`, selected in `providers::mcp_transport`; tests use disposable loopback HTTP fixtures. Contract: `crates/server/features/ai-mcp-connections.feature` (unbound).

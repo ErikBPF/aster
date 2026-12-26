@@ -403,6 +403,7 @@ struct Contract {
     managed_helper: Option<managed_helpers::Helper>,
     replacement: Option<managed_replacement::Replacement>,
     startup: Option<managed_startup::Startup>,
+    mcp_lists: Vec<Value>,
     oidc: oidc_browser::Browser,
     assistance: Option<Assistance>,
     /// Executions of the stub engine, observable across steps.
