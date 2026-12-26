@@ -113,6 +113,13 @@ pub struct QueryResult {
 #[async_trait]
 pub trait QueryEngine: Send + Sync {
     fn info(&self) -> &EngineInfo;
+    /// Trusted authoring hints, independent of instance names or endpoint URLs.
+    fn sql_dialect(&self) -> &'static str {
+        "Standard SQL"
+    }
+    fn identifier_quote(&self) -> char {
+        '"'
+    }
     /// Whether the engine has a session catalog a bare `schema.table` resolves
     /// against. Trino does; Spark Connect has none, so a default catalog must
     /// not be pushed onto it.
@@ -121,6 +128,17 @@ pub trait QueryEngine: Send + Sync {
     }
     async fn health(&self) -> Health;
     async fn execute(&self, request: QueryRequest) -> Result<QueryResult>;
+    /// Preview is opt-in and must bound the scan independently of the returned row limit.
+    fn supports_preview(&self, _policy: crate::BindingPolicy, _table: &crate::TableRef) -> bool {
+        false
+    }
+    async fn execute_preview(
+        &self,
+        _request: QueryRequest,
+        _identity: Option<&EngineIdentity>,
+    ) -> Result<QueryResult> {
+        Err(crate::CoreError::Unauthorized("preview unavailable".into()))
+    }
     /// Protected bindings may use only an adapter that explicitly accepts a
     /// verified session identity and enforces it at the backend. Shared adapters
     /// remain closed until that backend policy is implemented and tested.

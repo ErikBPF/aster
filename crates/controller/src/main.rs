@@ -29,16 +29,21 @@ async fn main() -> anyhow::Result<()> {
         .max_connections(5)
         .connect(&url)
         .await?;
-    // ponytail: the same idempotent scripts the server runs; move to
-    // sqlx::migrate! when the schema starts evolving between releases.
+    // The server creates overlapping tables. IF NOT EXISTS alone races on first boot.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(aster_core::METADATA_INIT_LOCK)
+        .execute(&mut *tx)
+        .await?;
     sqlx::raw_sql(concat!(
         include_str!("../../../migrations/0001_init.sql"),
         include_str!("../../../migrations/0002_controller.sql"),
         include_str!("../../../migrations/0003_llm.sql"),
         include_str!("../../../migrations/0004_llm_helpers.sql")
     ))
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let config = AppConfig::from_env()?;
     let interval = env_number("ASTER_RECONCILE_SECONDS", RECONCILE_SECONDS as i64) as u64;

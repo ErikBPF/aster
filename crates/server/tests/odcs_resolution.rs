@@ -38,5 +38,10 @@ async fn contract_revocation_stops_next_request_disclosure() {
 
 #[tokio::test]
 async fn catalog_detail_uses_exact_contract_binding() {
-    support::catalog_detail_uses_exact_contract_binding().await;
+    support::catalog_admission("detail-binding").await;
+}
+
+#[tokio::test]
+async fn preview_requires_current_contract_and_grants() {
+    support::catalog_admission("preview-orders").await;
 }

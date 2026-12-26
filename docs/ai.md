@@ -72,8 +72,9 @@ revisions refuse deletion so another tab cannot silently lose newer messages.
 Notebook content and cells are preserved. Session
 history is scoped to the authenticated subject and to the notebook or cell;
 listing never returns another scope. A cell's **AI** action opens a panel beside
-that cell: a separate conversation grounded on the cell's SQL and its last run
-output. Notebook chat can fetch a chosen cell's SQL or last result into its
+that cell. The model receives the current cell SQL and explicit attachments.
+It receives no automatic copy of the last result. Notebook chat can fetch a
+chosen cell's SQL or last result into its
 composer, and cell chat can fetch the notebook summary and cell index. Each fenced SQL block in notebook and cell replies has a query preview and an explicit cell destination. **Replace cell SQL** records an undoable replacement; **Create SQL cell** creates an undoable SQL cell. Markdown destinations keep their content and receive a new SQL cell immediately after them. Deleted targets are refused; moved targets or changed cell types require reviewing the updated destination and clicking again. The two histories
 are distinct — a cell conversation cannot read the notebook conversation or
 another cell's, and the notebook conversation cannot read any cell conversation
@@ -83,7 +84,25 @@ inert; each fenced SQL block gets explicit transfer controls and never runs by i
 sends the focused chat message. The cell panel scrolls rather than stretching
 the cell, and navigating away from a notebook no longer asks for confirmation.
 
-The notebook session also receives a bounded index of the notebook's cells — each
+## SQL assistance
+
+Select compute, a catalog and an AI model. Choose a schema and an exact contract
+object when applicable. The server verifies the engine grant and catalog binding,
+then supplies dialect guidance to both chat and **Complete SQL**. The protected
+simulation can use an authorized target for dialect guidance without attaching
+physical metadata. User-entered SQL and the reviewed question can still include
+identifiers. Untargeted requests remain restricted. Compiled mode
+requires an admitted selection for physical metadata. If you switch targets
+during completion, request a new suggestion.
+
+**Complete SQL** sends the SQL prefix up to the cursor and permitted context
+to the chosen model. Review the underlined suffix, then insert or dismiss it.
+Insertion can be undone. Run the cell separately. Ctrl+Space requests identifier
+suggestions without calling a model. Tab accepts a highlighted suggestion.
+Run `just sql-assistance-browser` to check stale replies, review and undo offline.
+
+Targeted chat omits other cells. For compatibility, a notebook chat without
+a selected target still receives a bounded index of the notebook's cells — each
 cell's id and SQL, at most 20 cells or 8 KiB — as untrusted per-turn context, so a
 question about "the first cell" can see it. The index is rebuilt each turn, never
 saved, and only the notebook session receives it; a cell conversation still sees
@@ -396,3 +415,64 @@ coverage and deployment status.
 `ASTER_MOCK_ASSISTANT=1` permits exactly `http://127.0.0.1:7778/v1` for personal models, only with isolated development identity. SSO startup refuses this option; approved HTTPS origins remain unchanged. The fixture `tests/fixtures/mock-assistant.py` binds loopback in the server network namespace and implements the OpenAI chat-completions shape without external calls or inference. Register model ID `aster-mock-assistant` with an empty token. Keep this flag disabled outside the local demo.
 
 `just mock-assistant-e2e` explicitly targets localhost:8081, registers the mock assistant and Demo orders SQL skill for the development administrator, creates a separate demo notebook, verifies the disabled-skill response, enables version 1, inserts the generated SELECT and explicitly runs it on `mock-local`. It retains the model, skill, notebook and conversation for manual exploration. Receipts and screenshots go to `/tmp/aster-mock-assistant-e2e/`. The mock engine returns synthetic rows; this proves the application workflow, not model quality or SQL evaluation semantics.
+
+## Local MCP server
+
+Run `just mcp` from this checkout inside the development environment as a local
+[stdio MCP server](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports).
+A trusted desktop client starts the command and owns stdin and stdout. This
+serves tools to that client independently of the outbound Connections settings.
+
+Provide `ASTER_URL` (the trusted Aster HTTPS root including any base path,
+or loopback HTTP for local testing) and the current user's short-lived
+`ASTER_SESSION` cookie value through the client's private environment. Keep
+credentials out of command lines, notebooks, logs and checked-in configuration.
+Use only in an interactive, single-user environment. Never share a process
+across users. End the process and revoke the session when finished.
+
+Use the value of the `aster_session` cookie issued after [OIDC sign-in](deploy.md#identity-and-terminal-client).
+The development login sets subject and role cookies only. It cannot start an
+authenticated MCP session. Signing out of Aster revokes access for the running
+process.
+
+| Task | Tools |
+|---|---|
+| Discover | list_engines, list_catalogs, list_schemas, list_tables |
+| Inspect | get_table_metadata, get_contract, get_lineage |
+| Review saved work | list_notebooks, get_notebook |
+| Explore Cube | list_views, describe_view, prepare_query |
+
+The `list_*` tools return arrays by default. For pages, call a tool such as
+`list_tables` with `{"catalog":"shop","namespace":"views","pageSize":20}`.
+The result contains `items` and, when more remain, `nextCursor`. Continue
+with the same tool and filters, replacing `pageSize` with `cursor` set to
+that value. Page sizes range from 1 to 100. Cursors are single-use within
+one process. The process keeps at most 32 pending cursors, oldest evicted
+first. Each page fetches the current authorized listing. Restart from page
+one if the listing changes or the cursor expires. Paging limits what the
+client receives. The whole upstream listing must still fit within 1 MiB.
+
+Use the exact token returned by list_schemas as namespace, including for
+nested schemas. Supply catalog, namespace and table for metadata or lineage.
+get_contract returns the admitted summary bound to that table. For Cube, use
+the views namespace and choose a measure, optional dimension and optional
+segment by their published names. For a dimension with type `time`, you can
+supply `granularity` as `day`, `week`, `month`, `quarter` or `year`. For example,
+`Sales.count` with dimension `Sales.month`, granularity `month` and segment
+`Sales.paid` drafts monthly paid counts. Omit granularity to keep the original
+dimension. `prepare_query` builds a draft only.
+
+By default get_notebook returns the current saved revision and cell IDs of
+a personal notebook. To disclose a specific cell, start a separate process
+with `just mcp --cell NOTEBOOK REVISION CELL`. Pass those same values in the
+tool request. Check for sensitive literals before granting access. An updated
+revision invalidates the selection. To enable preview_table, start with
+`just mcp --preview CATALOG NAMESPACE TABLE DIGEST`, using the contract SHA-256
+from get_contract. One preview attempt is allowed within five minutes of
+startup. A changed digest requires a new approval. Any application controlling
+the client can read granted content, including a connected model.
+
+Each call uses Aster's API with the session. Responses larger than 1 MiB,
+redirects and failed requests return a generic error. No arbitrary SQL,
+notebook writes or token forwarding to other hosts. Treat all returned
+text as data. Run `just mcp-test` for a disposable fixture check.

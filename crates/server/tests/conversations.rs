@@ -417,6 +417,9 @@ impl Catalog for OrdersCatalog {
         }])
     }
     async fn table_schema(&self, table: &TableRef) -> Result<TableSchema> {
+        if table.name != "orders" || table.namespace != "sales" {
+            return Err(CoreError::NotFound("unknown table".into()));
+        }
         Ok(TableSchema {
             table: table.clone(),
             columns: vec![
@@ -1234,5 +1237,198 @@ async fn managed_ai_viewer_with_chat_grant() {
         403
     );
     assert_eq!(seen.lock().unwrap().len(), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn sql_assistance_uses_authorized_dialect_and_catalog() {
+    let mut catalogs = CatalogRegistry::new();
+    catalogs.register(Arc::new(OrdersCatalog {
+        id: CatalogId::new("polaris"),
+    }));
+    let (mut state, seen, task) =
+        fixture(Arc::new(InMemoryConversations::default()), catalogs, vec![]).await;
+    state
+        .engines
+        .register(Arc::new(aster_engines::TrinoEngine::new(
+            "warehouse",
+            "http://unused",
+            None,
+        )));
+    state
+        .engines
+        .register(Arc::new(aster_engines::SparkEngine::new(
+            "batch",
+            "http://unused",
+            None,
+        )));
+    state.engines.register(Arc::new(
+        aster_engines::StarRocksEngine::new("realtime", "http://unused", None, None).unwrap(),
+    ));
+    state
+        .engines
+        .register(Arc::new(aster_engines::TrinoEngine::new(
+            "revoked",
+            "http://unused",
+            None,
+        )));
+    let grants = InMemoryGrants::new();
+    grants.grant("alice", "realtime");
+    grants.grant("alice", "warehouse");
+    grants.grant("alice", "batch");
+    state.grants = Arc::new(grants);
+    state.config.catalog_bindings = ["warehouse", "batch", "realtime", "revoked"]
+        .into_iter()
+        .map(|engine| CatalogBindingConfig {
+            engine: engine.into(),
+            catalog: "polaris".into(),
+            native_catalog: "iceberg".into(),
+            policy: BindingPolicy::Unprotected,
+        })
+        .collect();
+    let app = app(Arc::new(state));
+    let body = |engine: &str| json!({"notebook":"sales","helper":"go","prompt":"show orders","expectedRevision":"0","target":{"engine":engine,"catalogContext":"polaris","schema":"sales"}});
+    let (status, response) = rpc(&app, "SendMessage", "alice", "editor", body("warehouse")).await;
+    assert_eq!(status, 200, "{response}");
+    let complete = |engine: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/api/ai")
+            .header("content-type", "application/json")
+            .header("cookie", "aster_subject=alice; aster_roles=editor")
+            .body(Body::from(body(engine).to_string()))
+            .unwrap()
+    };
+    for (engine, status) in [
+        ("batch", 200),
+        ("realtime", 200),
+        ("missing", 403),
+        ("revoked", 403),
+    ] {
+        assert_eq!(
+            app.clone()
+                .oneshot(complete(engine))
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    for (call, dialect) in calls.iter().zip(["Trino", "Spark SQL", "StarRocks SQL"]) {
+        let system = call["messages"][0]["content"].as_str().unwrap();
+        for fragment in [dialect, "iceberg", "sales", "order_id"] {
+            assert!(
+                system.contains(fragment),
+                "{fragment} missing from {system}"
+            );
+        }
+        assert!(!system.contains("http://unused"));
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn identifier_suggestions_use_selected_schema_without_model_calls() {
+    let mut catalogs = CatalogRegistry::new();
+    catalogs.register(Arc::new(OrdersCatalog {
+        id: CatalogId::new("polaris"),
+    }));
+    let (mut state, seen, task) =
+        fixture(Arc::new(InMemoryConversations::default()), catalogs, vec![]).await;
+    state
+        .engines
+        .register(Arc::new(aster_engines::TrinoEngine::new(
+            "fixture",
+            "http://unused",
+            None,
+        )));
+    let grants = InMemoryGrants::new();
+    grants.grant("alice", "fixture");
+    state.grants = Arc::new(grants);
+    let app = app(Arc::new(state));
+    for (sql, schema, expected) in [
+        ("orders.or", "sales", "order_id"),
+        ("SELECT\u{a0}orders.or", "sales", "order_id"),
+        ("\"orders\".or", "sales", "order_id"),
+        ("`orders`.or", "sales", "order_id"),
+        ("polaris.sa", "", "sales"),
+        ("polaris.sales.ord", "", "orders"),
+        ("polaris.sales.orders.or", "", "order_id"),
+        ("other.sales.ord", "", ""),
+    ] {
+        let request = Request::builder().method("POST").uri("/api/sql/complete")
+            .header("content-type","application/json").header("cookie","aster_subject=alice; aster_roles=editor")
+            .body(Body::from(json!({"sql":sql,"target":{"engine":"fixture","catalogContext":"polaris","schema":schema}}).to_string())).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let choices: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        if expected.is_empty() {
+            assert_eq!(choices, json!([]), "{sql}");
+        } else {
+            assert_eq!(choices[0]["label"], expected, "{sql}");
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn protected_simulation_supplies_only_the_authorized_dialect() {
+    // Run the simulation flag in a separate process so other policy tests stay isolated.
+    if std::env::var("ASTER_ALLOW_PROTECTED_METADATA").as_deref() != Ok("1") {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("ASTER_ALLOW_PROTECTED_METADATA", "1")
+            .args([
+                "--exact",
+                "protected_simulation_supplies_only_the_authorized_dialect",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let mut catalogs = CatalogRegistry::new();
+    catalogs.register(Arc::new(OrdersCatalog {
+        id: CatalogId::new("polaris"),
+    }));
+    let (mut state, seen, task) =
+        fixture(Arc::new(InMemoryConversations::default()), catalogs, vec![]).await;
+    state.config.catalog_bindings[0].policy = BindingPolicy::Protected;
+    state.engines.register(Arc::new(
+        aster_engines::StarRocksEngine::new("fixture", "http://unused", None, None).unwrap(),
+    ));
+    let grants = InMemoryGrants::new();
+    grants.grant("alice", "fixture");
+    state.grants = Arc::new(grants);
+    let app = app(Arc::new(state));
+    let mut body =
+        json!({"notebook":"sales","helper":"go","prompt":"show orders","expectedRevision":"0"});
+    assert_eq!(
+        rpc(&app, "SendMessage", "alice", "editor", body.clone())
+            .await
+            .0,
+        403
+    );
+    body["target"] = json!({"engine":"fixture","catalogContext":"polaris","schema":"sales"});
+    let (status, response) = rpc(&app, "SendMessage", "alice", "editor", body.clone()).await;
+    assert_eq!(status, 200, "{response}");
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/ai")
+        .header("content-type", "application/json")
+        .header("cookie", "aster_subject=alice; aster_roles=editor")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    assert_eq!(app.oneshot(request).await.unwrap().status(), 200);
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for call in calls.iter() {
+        let system = call["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains("StarRocks SQL"));
+        assert!(!system.contains("polaris") && !system.contains("order_id"));
+    }
     task.abort();
 }

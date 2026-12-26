@@ -60,6 +60,32 @@ pub struct TableSchema {
     pub columns: Vec<ColumnSchema>,
 }
 
+/// Published semantic fields only. Provider credentials and internal SQL stay out of catalog details.
+#[derive(Serialize, Deserialize)]
+pub struct SemanticMember {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub data_type: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SemanticView {
+    pub name: String,
+    pub description: Option<String>,
+    pub pack: Option<String>,
+    pub measures: Vec<SemanticMember>,
+    pub dimensions: Vec<SemanticMember>,
+    #[serde(default)]
+    pub segments: Vec<SemanticMember>,
+}
+
+/// Direct provider-reported dependencies. None means no evidence is available.
+pub struct TableLineage {
+    pub upstream: Vec<TableRef>,
+    pub downstream: Vec<TableRef>,
+}
+
 /// A catalog and its authorization decisions. Polaris is the first
 /// implementation; Nessie, Unity Catalog, and others plug in behind the same
 /// trait. The trait exposes metadata navigation only; engines enforce grants.
@@ -74,6 +100,10 @@ pub trait Catalog: Send + Sync {
     /// reads. None means legacy AI discovery must omit this optional adapter.
     fn metadata_read_bytes(&self) -> Option<usize> {
         None
+    }
+    /// Semantic discovery is opt-in. A shared provider credential is not a caller grant.
+    fn public_semantic_views(&self) -> bool {
+        false
     }
     fn id(&self) -> &CatalogId;
     /// Catalog product, e.g. "polaris", "nessie", "unity".
@@ -146,6 +176,16 @@ pub trait Catalog: Send + Sync {
     }
     async fn table_schema_as(&self, table: &TableRef, _token: Option<&str>) -> Result<TableSchema> {
         self.table_schema(table).await
+    }
+    async fn table_details_as(
+        &self,
+        table: &TableRef,
+        token: Option<&str>,
+    ) -> Result<(TableSchema, Option<SemanticView>)> {
+        Ok((self.table_schema_as(table, token).await?, None))
+    }
+    async fn table_lineage(&self, _table: &TableRef) -> Result<Option<TableLineage>> {
+        Ok(None)
     }
     /// Opt-in bounded observation. Implementations must cap ALL source response
     /// bytes and reads before buffering, including authentication and pagination.

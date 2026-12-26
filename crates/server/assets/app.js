@@ -24,6 +24,10 @@ let draftQueue = Promise.resolve();
 const statusLine = document.getElementById('status');
 const cellsRoot = document.getElementById('cells');
 let selectedContract = null;
+const catalogReference = new URLSearchParams(location.hash.slice(1));
+if (catalogReference.has('contract') || catalogReference.has('ask')) {
+  history.replaceState(null, '', location.pathname + location.search);
+}
 function contractForTurn() {
   const selected = document.getElementById('contract-selection');
   if (selected?.value && !selectedContract) throw new Error('Select and load an exact contract object before asking the helper.');
@@ -53,7 +57,12 @@ if (document.getElementById('contract-context')) {
   const message = document.getElementById('contract-status');
   let generation = 0;
   let contracts = [];
+  const reference = catalogReference;
+  const useReference = document.createElement('button');
+  useReference.className = 'btn';
+  useReference.type = 'button';
   function clear() {
+    useReference.remove();
     selectedContract = null;
     documentView.textContent = '';
     details.replaceChildren();
@@ -132,16 +141,28 @@ if (document.getElementById('contract-context')) {
       if (current !== generation) return;
       contracts = value.contracts;
       contracts.forEach((entry, index) => selection.add(new Option(`${entry.id} / ${entry.version} / ${entry.target}`, String(index))));
+      const matches = contracts.filter(entry => entry.sha256 === reference.get('contract'));
+      const pointer = reference.get('object');
+      if (matches.length === 1 && /^\/schema\/\d+$/.test(pointer)) {
+        const entry = matches[0];
+        useReference.textContent = 'Use ' + entry.id + ' contract';
+        useReference.onclick = () => {
+          selection.value = String(contracts.indexOf(entry));
+          load(false, pointer);
+        };
+        selection.before(useReference);
+        const parent = selection.closest('details');
+        if (parent) parent.open = true;
+      }
       message.textContent = contracts.length ? 'Choose a declared contract before physical observation.' : 'No authorized contracts available.';
     } catch (error) {
       if (current === generation) message.textContent = error.message;
     }
   }
-  async function load(withReview = false) {
+  async function load(withReview = false, pointer = object.value) {
     const current = ++generation;
     clear();
     const entry = selection.value === '' ? null : contracts[Number(selection.value)];
-    const pointer = object.value;
     object.disabled = true;
     if (!entry) return;
     message.textContent = 'Checking current contract access...';
@@ -212,7 +233,12 @@ function scheduleAutosave() {
 }
 
 function setDirty(value) {
-  if (value) editGeneration += 1;
+  if (value) {
+    editGeneration += 1;
+    for (const badge of document.querySelectorAll('.result-stale')) {
+      updateResultStale(badge);
+    }
+  }
   dirty = value;
   const syncButton = document.querySelector('[data-action="sync"]');
   if (syncButton) syncButton.disabled = dirty;
@@ -385,6 +411,11 @@ function initCellToolbar(cell) {
   type.textContent = cell.dataset.kind === 'markdown' ? 'Markdown' : 'SQL';
   head.prepend(type);
   const actions = cell.querySelector('.cell-actions');
+  const complete = cellButton('Complete SQL', 'btn ghost sql-completion', '');
+  complete.title = 'Send SQL before the cursor and selected contract to your chosen AI model for review';
+  complete.hidden = cell.dataset.kind === 'markdown' || Boolean(durable);
+  complete.addEventListener('click', () => suggestSql(cell, complete));
+  actions.querySelector('[data-action=ai]').after(complete);
   const more = cellButton('⋯', 'btn ghost', ''); more.setAttribute('aria-label', 'Cell actions');
   actions.append(more);
   const popup = notebookPopover(more, 'Cell actions');
@@ -477,8 +508,8 @@ async function initNotebookContext() {
   schema.addEventListener('change', () => { legacyContextMixed = false; setDirty(true); updateDataLabel(root); });
   catalog.addEventListener('change', () => {
     legacyContextMixed = false;
-    setDirty(true);
     loadNotebookContext(root, '', true);
+    setDirty(true);
   });
   try {
     catalogsPromise ||= fetch(u('/api/catalogs'), {cache: 'no-store'}).then(async (response) => {
@@ -510,7 +541,7 @@ async function loadNotebookContext(root, currentSchema, changed = false) {
   const catalog = root.querySelector('.catalog-context');
   const schema = root.querySelector('.query-schema');
   if (!catalog || !schema) return;
-  if (managedAccess) loadEngines(catalog.value, changed);
+  if (managedAccess || changed || catalog.value !== (nb?.context?.catalog_context || '')) loadEngines(catalog.value, changed);
   schema.disabled = true;
   schema.replaceChildren(new Option('Select a schema', ''));
   restoreContextChoice(schema, currentSchema, true);
@@ -606,6 +637,8 @@ function setCellKind(cell, kind) {
   if (type) type.textContent = kind === 'markdown' ? 'Markdown' : 'SQL';
   const run = cell.querySelector('[data-action=run]');
   if (run) run.hidden = kind === 'markdown';
+  const complete = cell.querySelector('.sql-completion');
+  if (complete) complete.hidden = kind === 'markdown' || Boolean(durable);
   const toggle = cell.querySelector('[data-action=md-toggle]');
   if (toggle) toggle.hidden = kind !== 'markdown';
   const out = cell.querySelector('.out');
@@ -690,6 +723,7 @@ function cellButton(label, className, action) {
 
 function wireEditor(area) {
   area.addEventListener('input', () => {
+    area.editRevision = (area.editRevision || 0) + 1;
     resize(area);
     cellRedo.length = 0;
     setDirty(true);
@@ -805,7 +839,7 @@ function cellChatTemplate() {
 
   const note = document.createElement('p');
   note.className = 'status cell-chat-note';
-  note.textContent = 'This cell only: its SQL and last output, plus material you attach.';
+  note.textContent = 'This cell’s SQL and material you attach. Results stay private unless you attach them.';
 
   const sessions = document.createElement('div');
   sessions.className = 'cell-chat-sessions chat-sessions';
@@ -965,7 +999,6 @@ function outMeta(out, text, badge) {
     meta.appendChild(chip);
   }
   outBox(out).replaceChildren(meta);
-  outBox(out).assistantText = text;
   return meta;
 }
 
@@ -981,14 +1014,278 @@ function renderError(out, message) {
   element.className = 'err';
   element.textContent = message;
   outBox(out).replaceChildren(element);
-  outBox(out).assistantText = message;
 }
 
 const NUMERIC = /(int|decimal|numeric|double|real|float|bigint)/i;
 
-function renderResult(out, result, ms) {
-  outMeta(out, `${result.rows.length} row${result.rows.length === 1 ? '' : 's'} · ${ms} ms`, result.truncated ? 'truncated' : '');
+// A JSON number may already have rounded before the reviver sees its value.
+function parseResult(text) {
+  return JSON.parse(text, (_,value,context) => {
+    if (typeof value !== 'number' || Math.abs(value) <= Number.MAX_SAFE_INTEGER) return value;
+    if (!context?.source) throw new RangeError('This browser cannot preserve large query numbers. Cast them to text and rerun.');
+    return context.source;
+  });
+}
+
+function resultNumber(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return NaN;
+  const number = Number(value);
+  return Math.abs(number) <= Number.MAX_SAFE_INTEGER ? number : NaN;
+}
+
+function resultChart(body, rows, columns, kind, x, y, series, aggregate, scope, name) {
+  const fail = message => { body.append(message); return null; };
+  const scatter = kind === 'scatter';
+  if (!rows.length) return fail('No matching rows to plot.');
+  const groups = new Map(), keys = new Set(), values = [];
+  for (const row of rows) {
+    const key = scatter ? resultNumber(row[x]) : row[x];
+    const value = row[y] == null ? null : resultNumber(row[y]);
+    if (Number.isNaN(value) || (scatter && Number.isNaN(key))) return fail('Choose numeric values within the safe integer range for Y and for scatter X.');
+    if (key == null || typeof key === 'object') return fail('Choose a non-empty scalar X column.');
+    const seriesKey = series < 0 ? null : row[series];
+    if (seriesKey != null && typeof seriesKey === 'object') return fail('Choose a scalar series column.');
+    if (!groups.has(seriesKey)) groups.set(seriesKey, new Map());
+    if (groups.size > 8) return fail('Filter to eight or fewer series.');
+    const group = groups.get(seriesKey);
+    keys.add(key);
+    if (group.has(key)) {
+      if (!aggregate) return fail('Duplicate X values. Select an aggregation or split by series.');
+      const previous = group.get(key);
+      if (value == null) continue;
+      if (previous != null) {
+        if (Math.abs(previous + value) > Number.MAX_SAFE_INTEGER) return fail('Sum exceeds the safe integer range.');
+        group.set(key, previous + value);
+        continue;
+      }
+    }
+    group.set(key, value);
+  }
+  for (const group of groups.values()) {
+    for (const value of group.values()) if (value != null) values.push(value);
+  }
+  if (!values.length) return fail('Choose a Y column with numeric values.');
+  const labels = [...keys], min = items => items.reduce((a,b) => Math.min(a,b)), max = items => items.reduce((a,b) => Math.max(a,b));
+  const low = Math.min(0,min(values)), high = Math.max(0,max(values)), range = high-low || 1;
+  if (!Number.isFinite(range)) return fail('Values exceed chart range.');
+  const title = name || (aggregate ? 'Sum of ' : '') + columns[y].name + ' by ' + columns[x].name;
+  const showValues = kind === 'bar' && groups.size === 1 && labels.length <= 8;
+  const canvas = document.createElement('canvas');
+  canvas.width = 960; canvas.height = 400;
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', title + ' · ' + scope);
+  if (showValues) {
+    const bars = groups.values().next().value;
+    canvas.setAttribute('aria-description', labels.map(key => key + ': ' + (bars.get(key) ?? 'No value')).join(', '));
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'white'; ctx.fillRect(0,0,960,400);
+  ctx.fillStyle = '#171a1f'; ctx.font = 'bold 17px system-ui';
+  ctx.fillText(title,20,26,580);
+  ctx.textAlign = 'right'; ctx.font = '14px system-ui'; ctx.fillText(scope,940,26);
+  // Counts should have whole-number grid lines, even with only a few rows.
+  const counts = low === 0 && values.every(Number.isInteger);
+  const unit = counts ? 10 ** Math.max(0, Math.floor(Math.log10(range / 4))) : 0;
+  const tick = counts ? Math.ceil(range / 4 / unit) * unit : range / 4;
+  const scaleY = v => 355 - 275 * ((v-low)/(tick*4));
+  for (let i=0; i<=4; i++) {
+    const v = low + i*tick;
+    ctx.fillStyle = '#e3e5e9'; ctx.fillRect(92,scaleY(v),848,1);
+    ctx.fillStyle = '#4b5563'; ctx.fillText(String(Number(v.toPrecision(5))),84,scaleY(v)+4,80);
+  }
+  const step = 848 / labels.length;
+  const xMin = scatter ? min(labels) : 0, xRange = scatter ? max(labels)-xMin : 0;
+  const scaleX = i => scatter ? 112 + (xRange ? 808*((labels[i]-xMin)/xRange) : 404) : 92 + step*(i+0.5);
+  ctx.textAlign = 'center';
+  if (scatter) {
+    for (let i=0;i<=(xRange ? 5 : 0);i++) {
+      ctx.fillText(String(Number((xMin+xRange*(i/5)).toPrecision(5))),xRange ? 112+i*161.6 : 516,382,80);
+    }
+  } else {
+    for (let i=0;i<labels.length;i+=Math.ceil(labels.length/8)) {
+      ctx.fillText(String(labels[i]),scaleX(i),382,Math.min(100,Math.max(36,step)));
+    }
+  }
+  const colors = ['#3154ce','#b45309','#08745e','#873ac0','#c02d50','#17657e','#4c5921','#63442e'];
+  let index = 0;
+  for (const [seriesKey, group] of groups) {
+    ctx.fillStyle = ctx.strokeStyle = colors[index];
+    if (series >= 0) {
+      const label = seriesKey == null ? '∅' : JSON.stringify(seriesKey);
+      ctx.fillText('● ' + label,75+index*115,57,110);
+    }
+    const width = step * 0.8 / groups.size;
+    let previous = false;
+    labels.forEach((key,i) => {
+      const value = group.get(key);
+      if (value == null) { previous = false; return; }
+      const cx = scaleX(i), cy = scaleY(value);
+      if (kind === 'bar') {
+        ctx.fillRect(cx - step*0.4 + index*width,cy,width,scaleY(0)-cy);
+        if (showValues) {
+          ctx.save();
+          ctx.fillStyle = '#171a1f'; ctx.font = 'bold 16px system-ui';
+          ctx.fillText(String(value),cx,cy + (value < 0 ? 17 : -8),Math.min(160,width));
+          ctx.restore();
+        }
+      } else {
+        if (previous && !scatter) {
+          ctx.beginPath(); ctx.moveTo(previous[0],previous[1]); ctx.lineTo(cx,cy); ctx.lineWidth = 2; ctx.stroke();
+        }
+        ctx.beginPath(); ctx.arc(cx,cy,3,0,Math.PI*2); ctx.fill();
+        previous = [cx,cy];
+      }
+    });
+    index++;
+  }
+  body.append(canvas);
+  if (showValues) {
+    const values = document.createElement('div');
+    values.className = 'chart-values';
+    values.setAttribute('aria-hidden', 'true');
+    values.textContent = canvas.getAttribute('aria-description');
+    body.append(values);
+  }
+  return canvas;
+}
+
+function resultSource(cell) {
+  const engine = notebookEngineId() ?? cell.legacyEngine;
+  const context = notebookData && notebookContextFromDom();
+  return {sql: cell.querySelector('.editor').value, target: JSON.stringify([engine, context])};
+}
+
+function updateResultStale(badge) {
+  const current = resultSource(badge.closest('.cell'));
+  const changedSql = current.sql !== badge.source.sql;
+  badge.hidden = !changedSql && current.target === badge.source.target;
+  badge.textContent = changedSql ? 'stale · SQL changed' : 'stale · compute or data changed';
+}
+
+function renderResult(out, result, ms, source = resultSource(out.closest('.cell'))) {
+  const cell = out.closest('.cell'), {rows, truncated = false} = result;
+  const columns = result.columns.map(c => ({name:c.name, type:c.type || c.dataType || ''}));
+  const meta = outMeta(out, `${rows.length} row${rows.length === 1 ? '' : 's'} · ${ms} ms`, truncated ? 'truncated' : '');
   const body = outBody(out);
+  const controls = document.createElement('div');
+  controls.className = 'result-controls';
+  body.before(controls);
+  const stale = document.createElement('span');
+  stale.className = 'badge warn result-stale';
+  stale.source = source;
+  meta.append(stale);
+  updateResultStale(stale);
+  if (truncated) meta.append('Only returned rows are available for charts and downloads.');
+  let displayed, canvas;
+  const png = outputControls(out,{columns,rows,truncated},() => displayed,() => canvas);
+  if (!columns.length) { controls.remove(); body.append('No columns returned.'); return; }
+
+  const schema = columns.map(c => [c.name,c.type]);
+  const indices = columns.map((_,i) => i);
+  const pinned = cell.metadata?.resultView;
+  const saved = pinned?.version === 1 && JSON.stringify(pinned.schema) === JSON.stringify(schema)
+    && Array.isArray(pinned.order) && pinned.order.length === indices.length
+    && indices.every(i => pinned.order.includes(i)) ? pinned : null;
+  const order = [...(saved?.order || indices)];
+  const visible = new Set(indices.filter(i => !Array.isArray(saved?.hidden) || !saved.hidden.includes(i)));
+  if (!visible.size) visible.add(0);
+  const select = (parent, label, choices, value) => {
+    const field = dialogField(parent,label,'select');
+    for (const [key,text] of choices) field.add(new Option(text,String(key)));
+    field.value = String(value);
+    if (field.selectedIndex < 0) field.selectedIndex = 0;
+    return field;
+  };
+  const fields = columns.map((c,i) => [i,`${i+1}. ${c.name}`]);
+  const view = select(controls,'Result view',[['table','Table'],['line','Line'],['bar','Bar'],['scatter','Scatter']],saved?.kind);
+  const filter = dialogField(controls,'Filter rows');
+  filter.type = 'search'; filter.placeholder = 'Contains…';
+  const sort = select(controls,'Sort column',[[-1,'Original order'],...fields],saved?.sort);
+  const desc = dialogField(controls,'Descending'); desc.type = 'checkbox'; desc.checked = saved?.descending === true;
+  const chooser = document.createElement('details'), summary = document.createElement('summary');
+  summary.textContent = 'Columns'; controls.append(chooser);
+  function columnChoices() {
+    chooser.replaceChildren(summary);
+    order.forEach((index,pos) => {
+      const row = document.createElement('div');
+      const box = dialogField(row,fields[index][1]); box.type = 'checkbox'; box.checked = visible.has(index);
+      box.disabled = box.checked && visible.size === 1;
+      box.onchange = () => {
+        if (box.checked) visible.add(index); else visible.delete(index);
+        columnChoices(); refresh();
+      };
+      const left = cellButton('←','btn ghost',''); left.disabled = !pos;
+      left.setAttribute('aria-label','Move ' + columns[index].name + ' left');
+      left.onclick = () => {
+        order.splice(pos,1); order.splice(pos-1,0,index);
+        columnChoices(); refresh();
+      };
+      row.append(left); chooser.append(row);
+    });
+  }
+  columnChoices();
+  const chart = document.createElement('div'); chart.className = 'result-controls'; controls.append(chart);
+  const time = columns.findIndex(c => /date|time/i.test(c.type) || /^(day|month|year)$/i.test(c.name));
+  const x = select(chart,'X column',fields,saved?.x ?? Math.max(0,time));
+  const numeric = columns.findIndex((c,i) => i !== Number(x.value) && NUMERIC.test(c.type));
+  const y = select(chart,'Y column',fields,saved?.y ?? (numeric < 0 ? 1 : numeric));
+  if (time >= 0 && numeric >= 0) view.options[1].textContent = 'Line (suggested)';
+  const series = select(chart,'Series',[[-1,'None'],...fields],saved?.series);
+  const aggregate = select(chart,'Aggregation',[['','None'],['sum','Sum']],saved?.aggregate);
+  const name = dialogField(controls,'View name'); name.maxLength = 80;
+  name.value = typeof saved?.name === 'string' ? saved.name.slice(0,80) : '';
+  const pin = cellButton('Pin view','btn ghost',''), remove = cellButton('Unpin','btn ghost','');
+  const note = document.createElement('span'); note.setAttribute('role','status'); meta.append(note);
+  if (pinned && !saved) note.textContent = 'Schema changed or invalid view — remap columns before pinning.';
+  remove.hidden = !pinned;
+  pin.onclick = () => {
+    if (notebookEditingBlocked()) return status('Notebook is read only.');
+    if (!name.value.trim()) { name.focus(); note.textContent = 'Enter a view name.'; return; }
+    cell.metadata.resultView = {version:1, name:name.value.trim(), schema, kind:view.value,
+      order:[...order], hidden:indices.filter(i => !visible.has(i)), sort:Number(sort.value), descending:desc.checked,
+      x:Number(x.value), y:Number(y.value), series:Number(series.value), aggregate:aggregate.value};
+    note.textContent = 'Pinned. Filter text is local only.'; remove.hidden = false; setDirty(true);
+  };
+  remove.onclick = () => {
+    if (notebookEditingBlocked()) return status('Notebook is read only.');
+    delete cell.metadata.resultView; note.textContent = 'Unpinned.'; remove.hidden = true; setDirty(true);
+  };
+  controls.append(pin,remove);
+  const count = document.createElement('span'); count.setAttribute('role','status'); controls.append(count);
+  function refresh() {
+    const projection = order.filter(i => visible.has(i));
+    const query = filter.value.toLowerCase();
+    const matches = rows.filter(row => !query || projection.some(i => String(row[i] ?? '').toLowerCase().includes(query)));
+    const index = Number(sort.value);
+    if (index >= 0) matches.sort((a,b) => {
+      const l = a[index], r = b[index];
+      if (l == null || r == null) return Number(l == null) - Number(r == null);
+      const type = columns[index].type;
+      if (/int/i.test(type) && /^-?\d+$/.test(l) && /^-?\d+$/.test(r)) {
+        const left = BigInt(l), right = BigInt(r);
+        return (desc.checked ? -1 : 1) * (left < right ? -1 : left > right ? 1 : 0);
+      }
+      const delta = NUMERIC.test(type) ? resultNumber(l) - resultNumber(r) : NaN;
+      return (desc.checked ? -1 : 1) * (Number.isNaN(delta) ? String(l).localeCompare(String(r)) : delta);
+    });
+    displayed = {columns:projection.map(i => columns[i]), rows:matches.map(row => projection.map(i => row[i]))};
+    count.textContent = `${matches.length} of ${rows.length} rows` + (truncated ? ' · truncated' : '');
+    body.replaceChildren();
+    chart.hidden = view.value === 'table';
+    png.hidden = chart.hidden;
+    canvas = chart.hidden ? null : resultChart(body,matches,columns,view.value,Number(x.value),Number(y.value),
+      Number(series.value),aggregate.value,count.textContent,name.value.trim());
+    png.disabled = !canvas;
+    pin.disabled = !chart.hidden && !canvas;
+    if (chart.hidden) resultTable(body,displayed);
+  }
+  name.oninput = () => { if (!chart.hidden) refresh(); };
+  filter.oninput = refresh;
+  controls.onchange = refresh;
+  refresh();
+}
+
+function resultTable(body, result) {
   const table = document.createElement('table');
   table.className = 'res';
 
@@ -1022,15 +1319,6 @@ function renderResult(out, result, ms) {
   }
   table.appendChild(tbody);
   body.appendChild(table);
-  outBox(out).assistantText += '\n' + table.innerText + (result.truncated ? '\nResult truncated.' : '');
-  outputControls(out, result);
-
-  if (result.truncated) {
-    const note = document.createElement('p');
-    note.className = 'status';
-    note.textContent = 'more rows available on the engine';
-    body.appendChild(note);
-  }
 }
 
 /* Ctrl/Cmd+Enter runs the focused cell, or sends the focused chat message. */
@@ -1105,11 +1393,12 @@ async function run(btn) {
 
   cell.classList.add('running');
   btn.disabled = true;
+  const executedSource = resultSource(cell);
   markExecuted(cell);
   outMeta(out, 'running…', '');
   const started = performance.now();
 
-  let response;
+  let data;
   try {
     if (durable) {
       await saveDurable(false);
@@ -1117,33 +1406,29 @@ async function run(btn) {
         workspace:durable.workspace, checkout:durable.checkout, expectedVersion:durable.version,
         notebook:nb.id, cell:cell.dataset.id,
       });
-      response = new Response(JSON.stringify({columns:result.columns || [],
-        rows:(result.rowsJson || []).map(row => JSON.parse(row)), truncated:result.truncated}));
+      data = {columns:result.columns || [], rows:(result.rowsJson || []).map(parseResult), truncated:result.truncated};
     } else {
-    response = await fetch(u('/api/query'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sql: cellSource(area.value), engine, notebook: nb.id, cell: cell.dataset.id,
-        catalog_context: catalog.value, schema: schema.value || null }),
-    });
+      const response = await fetch(u('/api/query'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: cellSource(executedSource.sql), engine, notebook: nb.id, cell: cell.dataset.id,
+          catalog_context: catalog.value, schema: schema.value || null }),
+      });
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({}));
+        return renderError(out, failure.error || `request failed (${response.status})`);
+      }
+      data = parseResult(await response.text());
     }
   } catch (error) {
+    return renderError(out, error instanceof RangeError ? error.message : 'Query failed: ' + error);
+  } finally {
     cell.classList.remove('running');
     btn.disabled = false;
-    renderError(out, 'network error: ' + error);
-    return;
   }
 
   const ms = Math.round(performance.now() - started);
-  const data = await response.json().catch(() => ({}));
-  cell.classList.remove('running');
-  btn.disabled = false;
-
-  if (!response.ok) {
-    renderError(out, data.error || `request failed (${response.status})`);
-    return;
-  }
-  renderResult(out, data, ms);
+  renderResult(out, data, ms, executedSource);
   recordState(cell.dataset.id, engine);
 }
 
@@ -1442,13 +1727,20 @@ async function createNotebook(event) {
   const input = document.getElementById('new-id');
   const id = input.value.trim();
   if (!id) return;
+  try {
+    await saveNewNotebook(id, {cells: [{ id: 'c1', sql: 'SELECT 1', engine: null }]});
+    location.href = u('/notebooks/' + encodeURIComponent(id));
+  } catch (error) { status(error.message); }
+}
+
+async function saveNewNotebook(id, notebook) {
   const response = await fetch(u('/api/notebooks/' + encodeURIComponent(id)), {
     method: 'PUT',
     headers: { 'content-type': 'application/json', 'if-none-match': '*' },
-    body: JSON.stringify({ id, title: id, cells: [{ id: 'c1', sql: 'SELECT 1', engine: null }] }),
+    body: JSON.stringify({ id, title: id, ...notebook }),
   });
-  if (response.ok) location.href = u('/notebooks/' + encodeURIComponent(id));
-  else status('create failed: ' + (await response.json().catch(() => ({}))).error);
+  if (!response.ok) throw new Error('create failed: ' + ((await response.json().catch(() => ({}))).error || response.status));
+  return response;
 }
 
 /* ---- catalog filter ------------------------------------------------- */
@@ -1458,6 +1750,62 @@ function filterList(input) {
   for (const item of document.querySelectorAll('[data-name]')) {
     item.classList.toggle('hidden', needle !== '' && !item.dataset.name.toLowerCase().includes(needle));
   }
+}
+
+function sqlTarget(cell) {
+  const engine = notebookEngineId() || cell?.legacyEngine;
+  const context = notebookData && notebookContextFromDom();
+  if (!engine || !context?.catalog_context) return null;
+  return {engine, catalogContext: context.catalog_context, schema: context.schema || ''};
+}
+
+function assistanceKey(cell) {
+  return JSON.stringify([sqlTarget(cell), selectedContract, helperValue()]);
+}
+
+async function suggestSql(cell, button) {
+  const editor = cell.querySelector('.editor'), helper = helperValue(), target = sqlTarget(cell);
+  const source = editor.value, caret = editor.selectionStart, key = assistanceKey(cell), revision = editGeneration;
+  const current = () => cell.isConnected && cell.dataset.kind === 'sql' && editor.value === source &&
+    key === assistanceKey(cell) && revision === editGeneration && !notebookEditingBlocked();
+  cell.querySelector('.sql-review')?.remove();
+  const review = document.createElement('section');
+  review.className = 'sql-review suggestion-actions';
+  review.setAttribute('role', 'status');
+  editor.after(review);
+  if (!target || !helper) {
+    review.textContent = 'Choose compute, a catalog and an AI model to complete SQL.';
+    return;
+  }
+  const stale = () => { review.textContent = 'Cell or context changed. Request a new suggestion.'; };
+  button.disabled = true;
+  review.textContent = 'Asking ' + helper + ' for ' + [target.engine, target.catalogContext, target.schema].filter(Boolean).join(' / ') + '…';
+  try {
+    const response = await fetch(u('/api/ai'), {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({helper, target, ...contractForTurn(), sql:cellSource(source.slice(0, caret)),
+        prompt:'Complete the SQL at the end of the supplied prefix. Return just the missing suffix. Do not repeat the prefix or use Markdown.'}),
+    });
+    if (!response.ok) throw new Error('Suggestion unavailable. Check model, compute and contract access.');
+    const {sql} = await response.json();
+    if (!current()) return stale();
+    if (typeof sql !== 'string' || !sql.trim()) throw new Error('No SQL suggested.');
+    const preview = document.createElement('pre');
+    const addition = document.createElement('ins');
+    addition.textContent = sql;
+    preview.append(source.slice(0, caret), addition, source.slice(caret));
+    const insert = cellButton('Insert suggestion','btn','');
+    const dismiss = cellButton('Dismiss','btn','');
+    dismiss.onclick = () => { review.remove(); editor.focus(); };
+    insert.onclick = () => {
+      if (!current() || cell.classList.contains('running')) return stale();
+      insertIntoSqlCell(preview.textContent, cell);
+      editor.setSelectionRange(caret + sql.length, caret + sql.length);
+      review.remove();
+    };
+    review.replaceChildren('Review SQL · no query will run', preview, insert, dismiss);
+  } catch (error) { review.textContent = error.message; }
+  finally { button.disabled = false; }
 }
 
 /* ---- sql completion -------------------------------------------------- */
@@ -1474,7 +1822,7 @@ let completeTimer = null;
 let completeRequest = 0;
 
 function tokenBefore(text, caret) {
-  const match = text.slice(0, caret).match(/[A-Za-z0-9_."-]*$/);
+  const match = text.slice(0, caret).match(/[A-Za-z0-9_."`-]*$/);
   return match ? match[0] : '';
 }
 
@@ -1520,16 +1868,27 @@ function showComplete(area, items, start) {
   renderComplete();
 }
 
+function qualifiedToken(source, token) {
+  // Resolve a single simple FROM/JOIN alias locally. Leave complex SQL for manual qualification.
+  const [alias, field, extra] = token.split('.');
+  if (!alias || field === undefined || extra !== undefined || /['";`]|--|\/\*/.test(source)) return token;
+  const matches = [...source.matchAll(/\b(?:FROM|JOIN)\s+([\w.-]+)\s+(?:AS\s+)?(\w+)/gi)]
+    .filter(match => match[2].toLowerCase() === alias.toLowerCase());
+  return matches.length === 1 ? matches[0][1] + '.' + field : token;
+}
+
 async function requestComplete(area) {
   if (document.activeElement !== area || !area.isConnected) return;
   const request = ++completeRequest, source = area.value, caret = area.selectionStart;
-  const current = () => request === completeRequest && document.activeElement === area && area.isConnected && area.value === source && area.selectionStart === caret;
+  const cell = area.closest('.cell'), key = assistanceKey(cell);
+  const current = () => key === assistanceKey(cell) && request === completeRequest && document.activeElement === area && area.isConnected && area.value === source && area.selectionStart === caret;
   const token = tokenBefore(source, caret);
   let items;
   try {
-    const res = await fetch(
-      u('/api/sql/complete?sql=' + encodeURIComponent(source.slice(0, caret))),
-    );
+    const res = await fetch(u('/api/sql/complete'), {
+      method:'POST', headers:{'content-type':'application/json'},
+      body: JSON.stringify({sql:qualifiedToken(source, token), target:sqlTarget(cell), contractSelection:selectedContract}),
+    });
     if (!current()) return;
     if (!res.ok) return closeComplete();
     items = await res.json();
@@ -1597,7 +1956,7 @@ function completeKeydown(event, area) {
 
 for (const cell of document.querySelectorAll('.cell')) initCellToolbar(cell);
 for (const area of document.querySelectorAll('.editor')) wireEditor(area);
-loadEngines().then(() => { if (durable) durableReady.then(applyDurableAuthority); });
+loadEngines(managedAccess ? '' : nb?.context?.catalog_context || '').then(() => { if (durable) durableReady.then(applyDurableAuthority); });
 initNotebookContext().then(() => {
   for (const cell of document.querySelectorAll('.md-cell')) mountMarkdown(cell);
   autosizeAll();
@@ -1616,6 +1975,7 @@ let conversationRead = 0;
 let chatBusy = false;
 let chatSessions = [];
 let activeChatSession = null;
+let catalogQuestion = '';
 
 async function chatRpc(method, body) {
   if (durable) throw new Error('The assistant is unavailable in recoverable workspaces.');
@@ -1772,6 +2132,7 @@ function renderConversation() {
 }
 
 function appendSqlSuggestions(entry, content, preferredCell) {
+  const key = assistanceKey(preferredCell);
   let offset = 0, index = 0;
   const prose = value => {
     if (!value) return;
@@ -1797,9 +2158,17 @@ function appendSqlSuggestions(entry, content, preferredCell) {
     if (preferredCell?.isConnected) destination.value = preferredCell.dataset.id;
     const send = document.createElement('button'); send.type = 'button'; send.className = 'btn';
     const message = document.createElement('p'); message.setAttribute('role', 'status');
+    const comparison = document.createElement('details');
+    const summary = document.createElement('summary'); summary.textContent = 'Compare current SQL';
+    const before = document.createElement('pre'); comparison.append(summary, before);
+    let revision;
     const refresh = () => {
       const cell = targets.get(destination.value);
       const creates = !cell || cell.dataset.kind === 'markdown';
+      const editor = cell?.querySelector('.editor');
+      revision = editor?.editRevision;
+      comparison.hidden = creates;
+      before.textContent = creates ? '' : editor.value;
       send.textContent = creates ? 'Create SQL cell' : 'Replace cell SQL';
       message.textContent = cell?.dataset.kind === 'markdown'
         ? 'Keeps Markdown; creates a SQL cell after it. Does not run.'
@@ -1807,12 +2176,17 @@ function appendSqlSuggestions(entry, content, preferredCell) {
     };
     destination.addEventListener('change', refresh); refresh();
     send.addEventListener('click', () => {
+      if (key !== assistanceKey(preferredCell)) {
+        message.textContent = 'Context changed. Request a new suggestion.'; return;
+      }
       const cell = targets.get(destination.value);
       if (destination.value !== 'new' && !cell?.isConnected) {
         message.textContent = 'Destination was removed. Choose New SQL cell or another destination.';
         return;
       }
-      if (cell && destination.selectedOptions[0].textContent !== targetLabel(cell)) {
+      if (cell && (destination.selectedOptions[0].textContent !== targetLabel(cell) ||
+          revision !== cell.querySelector('.editor').editRevision)) {
+        comparison.open = true;
         destination.selectedOptions[0].textContent = targetLabel(cell);
         refresh();
         message.textContent = 'Destination changed. Review the updated destination and action, then send again.';
@@ -1824,7 +2198,7 @@ function appendSqlSuggestions(entry, content, preferredCell) {
       insertIntoSqlCell(sql, cell || null);
       message.textContent = 'Query sent to cell. Undo is available. Click Run when ready.';
     });
-    group.append(label, preview, destination, send, message); entry.append(group);
+    group.append(label, preview, destination, comparison, send, message); entry.append(group);
   }
   prose(content.slice(offset));
 }
@@ -1931,7 +2305,7 @@ async function fetchCellMaterial(kind) {
   }
 }
 
-async function openChat() {
+async function openChat(ask = false) {
   if (durable) return;
   initModelChoice(chatPanel);
   chatPanel.hidden = false;
@@ -1954,6 +2328,17 @@ async function openChat() {
       if (!chatSessions.length) {
         activeChatSession = null; conversation = null;
         renderChatSessions(); renderConversation();
+        const prompt = document.getElementById('chat-prompt');
+        if (ask && !chatPanel.hidden && !prompt.value && !editGeneration) {
+          // Only the new revision's visible draft can supply text, never a URL parameter.
+          const sql = nb.cells[0].sql;
+          const question = `Using ${nb.engine}, what does one row represent in this table and how should I analyze it?\n\n${sql}`;
+          if (question.length > prompt.maxLength) {
+            document.getElementById('chat-status').textContent = 'The query is too long to include. Write a shorter question.';
+            return;
+          }
+          prompt.value = catalogQuestion = question;
+        }
         document.getElementById('chat-status').textContent = '';
         return;
       }
@@ -1993,6 +2378,8 @@ if (chatPanel) {
     if (current) cellSelect.value = current;
   }
   refreshChatCellOptions();
+  if (contentRevision && catalogReference.get('ask') === contentRevision &&
+      !team && !durable && nb.engine && nb.cells.length === 1) openChat(true);
 
   document.getElementById('chat-toggle').addEventListener('click', () => chatPanel.hidden ? openChat() : closeChat());
   document.getElementById('chat-close').addEventListener('click', closeChat);
@@ -2012,6 +2399,10 @@ if (chatPanel) {
     const prompt = document.getElementById('chat-prompt');
     const context = document.getElementById('chat-context');
     const status = document.getElementById('chat-status');
+    if (catalogQuestion && prompt.value === catalogQuestion && editGeneration) {
+      status.textContent = 'Notebook changed. Edit the question before sending.';
+      return;
+    }
     const chosen = helperValue();
     if (!chosen) { status.textContent = 'Register and Select an AI model first.'; return; }
     chatBusy = true;
@@ -2021,24 +2412,38 @@ if (chatPanel) {
     status.textContent = 'Waiting for the helper…';
     try {
       const selectedSkills = skillForTurn(chatPanel), selectedMcp = mcpForTurn(chatPanel);
+      const key = assistanceKey(), message = prompt.value, attached = context.value;
+      const contract = contractForTurn(), generation = editGeneration;
       if (!conversation && !activeChatSession) {
         conversation = await chatRpc('NewConversation', {notebook:nb.id});
         activeChatSession = conversation.id;
       } else if (!conversation) await loadConversation();
       if (!conversation) throw new Error('Reload authorized history before sending.');
+      if (key !== assistanceKey() || generation !== editGeneration ||
+          message !== prompt.value || attached !== context.value) {
+        status.textContent = 'Draft or target changed. Review before sending.';
+        return;
+      }
       const current = conversationRead;
       const sent = await chatRpc('SendMessage', {
-        ...contractForTurn(),
+        target:sqlTarget(),
+        ...contract,
         ...selectedSkills,
         ...selectedMcp,
         notebook: nb.id, helper: chosen, prompt: prompt.value,
         context: context.value, expectedRevision: conversation.revision || '0',
         ...(activeChatSession ? {session: activeChatSession} : {}),
       });
+      if (key !== assistanceKey()) {
+        conversation = null;
+        status.textContent = 'Context changed. Reply saved to history. Review the target before reloading.';
+        return;
+      }
       if (current !== conversationRead) await loadConversation();
       else { conversation = sent; activeChatSession = sent.id; renderConversation(); }
       await loadChatSessions();
       renderChatSessions();
+      catalogQuestion = '';
       prompt.value = '';
       context.value = '';
       chatPanel.composer?.syncContext();
@@ -2090,15 +2495,12 @@ function cellChatState(id) {
   return cellChats.get(id);
 }
 
-/* The cell's own SQL and last output, plus explicit notebook material the user
+/* The cell's own SQL plus explicit notebook material the user
  * attached. Never the notebook conversation, never another cell. */
 function cellChatContext(cell) {
   const parts = cellChatParts(cell);
   const sql = cellSource(cell.querySelector('.editor').value).trim();
-  const out = cell.querySelector('.out-content');
-  const output = (out ? (out.assistantText ?? out.innerText) : '').trim().slice(0, 4000);
   let text = sql ? 'Current cell SQL:\n' + sql : '';
-  if (output) text += (text ? '\n\n' : '') + 'Last run output:\n' + output;
   const attached = (parts.context?.value || '').trim();
   if (attached) text += (text ? '\n\n' : '') + attached;
   return text.slice(0, 8192);
@@ -2309,14 +2711,22 @@ async function sendCellChat(cell) {
   parts.status.textContent = 'Waiting for the helper…';
   try {
     const selectedSkills = skillForTurn(parts.panel), selectedMcp = mcpForTurn(parts.panel);
+    const key = assistanceKey(cell), source = cell.querySelector('.editor').value;
+    const message = parts.prompt.value, attached = cellChatContext(cell), contract = contractForTurn();
     if (!state.conversation && !state.active) {
       state.conversation = await chatRpc('NewConversation', {notebook:nb.id, cell:cell.dataset.id});
       state.active = state.conversation.id;
     } else if (!state.conversation) await loadCellChat(cell);
     if (!state.conversation) throw new Error('Reload authorized history before sending.');
+    if (!cell.isConnected || key !== assistanceKey(cell) || source !== cell.querySelector('.editor').value ||
+        message !== parts.prompt.value || attached !== cellChatContext(cell)) {
+      parts.status.textContent = 'Cell or target changed. Review before sending.';
+      return;
+    }
     const current = state.read;
     const sent = await chatRpc('SendMessage', {
-      ...contractForTurn(),
+      target:sqlTarget(cell),
+      ...contract,
       ...selectedSkills,
       ...selectedMcp,
       notebook: nb.id, cell: cell.dataset.id, helper: chosen,
@@ -2324,6 +2734,11 @@ async function sendCellChat(cell) {
       expectedRevision: state.conversation.revision || '0',
       ...(state.active ? {session: state.active} : {}),
     });
+    if (key !== assistanceKey(cell) || source !== cell.querySelector('.editor').value) {
+      invalidateCellChat(cell);
+      parts.status.textContent = 'Cell or target changed. Reply saved to history. Review the target before reloading.';
+      return;
+    }
     if (current !== state.read) await loadCellChat(cell);
     else {
       state.active = sent.id;
@@ -2785,11 +3200,11 @@ if (catalogPage) {
   let currentTab = 'details';
   let detailSeq = 0;
 
-  async function catalogJson(url) {
-    const response = await fetch(u(url), {cache: 'no-store'});
+  async function catalogJson(url, options = {}) {
+    const response = await fetch(u(url), {cache: 'no-store', ...options});
+    if (response.ok) return parseResult(await response.text());
     const value = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(value.error || value.message || 'catalog request failed');
-    return value;
+    throw new Error(value.error || value.message || 'catalog request failed');
   }
 
   function treeButton(label, className, onClick) {
@@ -3047,12 +3462,15 @@ if (catalogPage) {
 
     const tabs = document.createElement('div');
     tabs.className = 'detail-tabs';
-    for (const [id, label] of [['details', 'Details'], ['docs', 'Docs'], ['history', 'History'], ['permissions', 'Permissions']]) {
+    const facets = detail.level === 'table' ? [['preview','Preview'],['lineage','Lineage']] : [];
+    for (const [id, label] of [['details', 'Details'], ...facets, ['docs', 'Docs'], ['history', 'History'], ['permissions', 'Permissions']]) {
       const tab = treeButton(label, 'btn detail-tab' + (currentTab === id ? ' active' : ''), () => {
         currentTab = id;
         renderDetail();
+        detailRoot.querySelector('.detail-tab.active').focus({preventScroll:true});
       });
       tab.dataset.tab = id;
+      tab.setAttribute('aria-pressed',String(currentTab === id));
       tabs.appendChild(tab);
     }
     detailRoot.appendChild(tabs);
@@ -3060,10 +3478,246 @@ if (catalogPage) {
     const pane = document.createElement('div');
     pane.className = 'detail-pane';
     detailRoot.appendChild(pane);
+    if (detail.level === 'table') {
+      const canDraft = detail.permissions?.engines?.some(entry => entry.granted && entry.draftSql);
+      head.appendChild(treeButton('Open in notebook', 'btn primary', () => notebookDraft(detail, pane)));
+      if (canDraft) {
+        head.appendChild(treeButton('Ask about this table', 'btn', () => notebookDraft(detail, pane, true)));
+      }
+      if (currentTab === 'lineage') showFacet(pane, 'lineage');
+      if (currentTab === 'preview') {
+        const note = document.createElement('p');
+        pane.appendChild(note);
+        if (detail.details.previewEngine) {
+          const names = detail.permissions.contract?.comparison?.matched?.map(field => field.observed.name)
+            || detail.details.columns?.map(column => column.name) || [];
+          note.textContent = detail.details.previewEngine + ' · up to 50 rows · a sample may incur compute cost.';
+          addField(pane, 'Projected columns', names.join(', '));
+          pane.appendChild(treeButton('Load sample', 'btn', () => showFacet(pane, 'preview')));
+        } else note.textContent = canDraft
+          ? 'Preview unavailable. Choose Open in notebook to review a 50-row query before running it.'
+          : 'Preview unavailable. Check Permissions for available engines.';
+      }
+    }
     if (currentTab === 'details') renderDetailsPane(pane);
     if (currentTab === 'docs') renderDocsPane(pane);
     if (currentTab === 'history') renderHistoryPane(pane);
     if (currentTab === 'permissions') renderPermissionsPane(pane);
+  }
+
+  function notebookDraft(detail, pane, ask = false) {
+    const form = document.createElement('form');
+    form.className = 'panel-body';
+    const id = document.createElement('input');
+    id.setAttribute('aria-label', 'New notebook ID');
+    id.placeholder = 'New notebook ID';
+    id.required = true;
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Notebook engine');
+    const targets = detail.permissions.engines.filter(entry => entry.granted && entry.draftSql);
+    for (const entry of targets) select.add(new Option(entry.id, entry.id));
+    const sql = document.createElement('pre');
+    const update = () => {
+      sql.textContent = targets[select.selectedIndex]?.draftSql || 'No compatible engine available.';
+    };
+    select.addEventListener('change', update);
+    update();
+    const submit = document.createElement('button');
+    submit.className = 'btn';
+    submit.textContent = 'Create notebook';
+    submit.disabled = !targets.length;
+    const note = document.createElement('span');
+    note.setAttribute('role', 'status');
+    note.textContent = ask
+      ? 'Create a notebook with this SQL and review the question before sending it. No sample is attached.'
+      : 'Review the draft before running it in the notebook.';
+    form.append(id, select, submit, note, sql);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const target = targets[select.selectedIndex];
+      const name = id.value.trim();
+      if (!form.isConnected || !target || !name || submit.disabled) return;
+      id.disabled = select.disabled = submit.disabled = true;
+      try {
+        const saved = await saveNewNotebook(name, {
+          engine: target.id,
+          context: {catalog_context:detail.entity.catalog, schema:detail.details.namespace},
+          cells: [{id:'c1',sql:target.draftSql,engine:null}],
+        });
+        const contract = detail.permissions.contract;
+        const fragment = new URLSearchParams();
+        if (contract?.sha256 && contract.pointer) {
+          fragment.set('contract', contract.sha256);
+          fragment.set('object', contract.pointer);
+        }
+        if (ask) fragment.set('ask', (await saved.json()).content_revision);
+        if (form.isConnected) location.href = u('/notebooks/' + encodeURIComponent(name)) + (fragment.size ? '#' + fragment : '');
+      } catch (error) {
+        note.textContent = error.message;
+        id.disabled = select.disabled = submit.disabled = false;
+      }
+    });
+    pane.replaceChildren(form);
+    id.focus();
+  }
+
+  function contractComparison(pane, contract) {
+    const panel = document.createElement('section');
+    panel.id = 'contract-details';
+    panel.className = 'panel panel-body';
+    panel.setAttribute('aria-label', 'ODCS field comparison');
+    addField(panel, 'ODCS', contract.id + ' · ' + contract.version + ' · ' + contract.object);
+    const comparison = contract.comparison;
+    if (comparison?.status === 'separate_facts') {
+      const field = (declared, status, observed) => {
+        const entry = document.createElement('details');
+        const summary = document.createElement('summary');
+        const names = new Set([declared.name, declared.physicalName || observed?.name].filter(Boolean));
+        const parts = [[...names].join(' / ') || 'Unnamed property', status];
+        if (observed) {
+          const type = declared.physicalType;
+          if (type) parts.push('declared ' + type);
+          parts.push('observed ' + observed.type);
+          if (type && type.toLowerCase() !== observed.type.toLowerCase()) parts.push('type differs');
+        }
+        summary.textContent = parts.join(' · ');
+        entry.append(summary);
+        const facts = document.createElement('dl');
+        for (const [key, label] of [
+          ['description', 'Description'], ['logicalType', 'Logical type'], ['physicalType', 'Physical type'],
+          ['primaryKey', 'Primary key'], ['primaryKeyPosition', 'Key position'], ['unique', 'Unique'],
+          ['required', 'Required'], ['classification', 'Classification'],
+          ['relationships', 'Declared relationships'], ['quality', 'Declared quality (not evaluated)'],
+        ]) {
+          const value = declared[key];
+          if (value == null) continue;
+          const term = document.createElement('dt');
+          term.textContent = label;
+          const definition = document.createElement('dd');
+          definition.textContent = typeof value === 'object' ? JSON.stringify(value) : String(value);
+          facts.append(term, definition);
+        }
+        entry.append(facts);
+        panel.append(entry);
+      };
+      for (const {declared, observed} of comparison.matched) field(declared, 'Matched', observed);
+      for (const declared of comparison.declaredOnly) field(declared, 'Declared only');
+      for (const declared of comparison.unmappedDeclared) field(declared, 'No physical mapping');
+      if (comparison.observedOnly.length) addField(panel, 'Observed only', comparison.observedOnly.join(', '));
+    } else addField(panel, 'Comparison', 'Unavailable');
+    pane.appendChild(panel);
+  }
+
+  async function showFacet(pane, facet) {
+    const detail = currentDetail;
+    const status = document.createElement('p');
+    status.className = 'status';
+    status.setAttribute('role', 'status');
+    status.textContent = 'Loading ' + facet + '…';
+    pane.replaceChildren(status);
+    try {
+      const params = new URLSearchParams({...detail.entity, facet});
+      const digest = detail.permissions.contract?.sha256;
+      if (facet === 'preview' && digest) params.set('expected_digest', digest);
+      const options = facet === 'preview' ? {method:'POST',headers:{'content-type':'application/json'},body:'{}'} : {};
+      const result = await catalogJson('/api/catalog/detail?' + params, options);
+      if (!status.isConnected || currentDetail !== detail) return;
+      if (result.status !== 'available') {
+        status.textContent = facet === 'preview' ? 'Preview unavailable for this binding or account.' : 'Lineage unavailable from this provider.';
+        return;
+      }
+      if (facet === 'preview') {
+        status.textContent = result.engine + ' · ' + result.rows.length + ' rows' + (result.truncated ? ' · partial' : '');
+        const table = document.createElement('table');
+        table.className = 'schema';
+        const head = table.createTHead().insertRow();
+        for (const column of result.columns) {
+          const th = document.createElement('th');
+          th.textContent = column.name;
+          th.title = column.type;
+          head.appendChild(th);
+        }
+        const body = table.createTBody();
+        for (const row of result.rows) {
+          const tr = body.insertRow();
+          for (const value of row) tr.insertCell().textContent = value === null ? '∅' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+        }
+        const region = document.createElement('div');
+        region.className = 'preview-scroll';
+        region.setAttribute('role','region');
+        region.setAttribute('aria-label','Table preview');
+        region.tabIndex = 0;
+        region.append(table);
+        pane.append(region);
+      } else {
+        status.textContent = result.source + ' · one hop · checked ' + new Date(result.observedAt * 1000).toLocaleString();
+        for (const [direction, peers] of [['Upstream', result.upstream], ['Downstream', result.downstream]]) {
+          const title = document.createElement('h3');
+          title.textContent = direction;
+          const list = document.createElement('ul');
+          for (const peer of peers) {
+            const item = document.createElement('li');
+            const label = [...peer.namespaceSegments, peer.table].join('.');
+            item.appendChild(treeButton(label, 'btn ghost', () => selectEntity(detail.entity.catalog, peer.namespace, peer.table)));
+            list.appendChild(item);
+          }
+          if (!peers.length) list.textContent = 'No visible recorded edges.';
+          pane.append(title, list);
+        }
+      }
+    } catch (_) {
+      status.textContent = 'Could not load ' + facet + '. Check access and try again.';
+    }
+  }
+
+  function renderSemanticFacet(view, pane) {
+    if (!view) return;
+    const panel = document.createElement('section');
+    panel.className = 'panel panel-body';
+    const title = document.createElement('h2');
+    title.textContent = 'Cube view · ' + view.name;
+    panel.append(title);
+    if (view.pack) addField(panel, 'Pack', view.pack);
+    if (view.description) addField(panel, 'Definition', view.description);
+    function picker(label, members, optional = true) {
+      const row = document.createElement('label');
+      row.className = 'detail-field';
+      row.append(label);
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', label);
+      if (optional) select.add(new Option('None', ''));
+      for (const member of members) {
+        const text = member.description ? member.name + ' — ' + member.description : member.name;
+        select.add(new Option(text, member.name));
+      }
+      row.append(select);
+      row.hidden = members.length === 0;
+      panel.append(row);
+      return select;
+    }
+    const measure = picker('Measure', view.measures, false);
+    const dimension = picker('Dimension', view.dimensions);
+    const grain = picker('Time grain', ['day','week','month','quarter','year'].map(name => ({name})));
+    const segment = picker('Segment', view.segments);
+    const draft = document.createElement('pre');
+    draft.setAttribute('aria-label', 'Cube draft');
+    const note = document.createElement('p');
+    note.textContent = 'Review only. No data is requested from Cube.';
+    panel.append(note, draft);
+    function update() {
+      const query = {};
+      if (measure.value) query.measures = [measure.value];
+      const field = view.dimensions.find(d => d.name === dimension.value);
+      grain.parentElement.hidden = field?.type !== 'time';
+      if (field?.type === 'time' && grain.value) {
+        query.timeDimensions = [{dimension: field.name, granularity: grain.value}];
+      } else if (field) query.dimensions = [field.name];
+      if (segment.value) query.segments = [segment.value];
+      draft.textContent = measure.value || field ? JSON.stringify(query, null, 2) : 'Choose a dimension';
+    }
+    panel.addEventListener('change', update);
+    update();
+    pane.append(panel);
   }
 
   function renderDetailsPane(pane) {
@@ -3072,6 +3726,7 @@ if (catalogPage) {
     panel.className = 'panel';
     const body = document.createElement('div');
     body.className = 'panel-body';
+    renderSemanticFacet(details.semanticView, pane);
     addField(body, 'Catalog', details.catalog);
     addField(body, 'Kind', details.kind);
     addField(body, 'Health', details.health);
@@ -3109,6 +3764,7 @@ if (catalogPage) {
       columns.appendChild(table);
       pane.appendChild(columns);
     }
+    if (currentDetail.permissions.contract) contractComparison(pane, currentDetail.permissions.contract);
   }
 
   function renderDocsPane(pane) {
@@ -4786,21 +5442,47 @@ function displayedCsv(result) {
   };
   return [result.columns.map(c => c.name), ...result.rows].map(row => row.map(escape).join(',')).join('\r\n') + '\r\n';
 }
-function outputControls(out, result) {
+function outputControls(out, result, displayed, canvas) {
   const meta = out.querySelector('.out-meta'), body = out.querySelector('.out-body');
   const toggle = cellButton('Collapse output','btn ghost','');
-  toggle.addEventListener('click', () => {body.hidden = !body.hidden; toggle.textContent = body.hidden ? 'Expand output' : 'Collapse output';});
-  const clear = cellButton('Clear displayed output','btn ghost','');
-  clear.title = 'Clears browser output and future visible-output attachments; stored exchanges remain.';
-  clear.addEventListener('click', () => {outBox(out).replaceChildren(); outBox(out).assistantText = ''; status('Displayed output cleared. Stored exchanges remain.');});
-  const download = cellButton('Download displayed rows as CSV','btn ghost','');
-  download.addEventListener('click', () => {
-    const url = URL.createObjectURL(new Blob([displayedCsv(result)], {type:'text/csv;charset=utf-8'}));
-    const link = document.createElement('a'); link.href = url;
-    link.download = 'displayed-rows' + (result.truncated ? '-truncated' : '') + '.csv';
-    link.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
+  toggle.addEventListener('click', () => {
+    body.hidden = !body.hidden;
+    const controls = out.querySelector('.result-controls');
+    if (controls) controls.hidden = body.hidden;
+    toggle.textContent = body.hidden ? 'Expand output' : 'Collapse output';
   });
-  meta.append(toggle,clear,download);
+  const clear = cellButton('Clear displayed output','btn ghost','');
+  clear.title = 'Removes the displayed output only. Saved results remain available to attach.';
+  clear.addEventListener('click', () => {outBox(out).replaceChildren(); status('Displayed output cleared. Saved results remain.');});
+  meta.append(toggle,clear);
+  if (!result.columns.length) return;
+  const download = (blob, type) => {
+    if (!blob) return status('Download failed.');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a'); link.href = url;
+    link.download = (type === 'json' ? 'returned-rows' : type === 'png' ? 'chart' : 'displayed-rows')
+      + (result.truncated ? '-truncated' : '') + '.' + type;
+    link.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
+  };
+  const downloads = document.createElement('div');
+  downloads.className = 'result-downloads';
+  downloads.setAttribute('role','group');
+  downloads.setAttribute('aria-label','Download');
+  downloads.append('Download');
+  meta.append(downloads);
+  const csv = cellButton('Download displayed rows as CSV','btn','');
+  csv.onclick = () => download(new Blob([displayedCsv(displayed())], {type:'text/csv;charset=utf-8'}),'csv');
+  const json = cellButton(`Download all ${result.rows.length} returned rows as JSON`,'btn','');
+  json.onclick = () => download(new Blob([JSON.stringify(result)], {type:'application/json'}),'json');
+  const png = cellButton('Download chart as PNG','btn','');
+  png.onclick = () => canvas()?.toBlob(blob => download(blob,'png'));
+  for (const [button,caption] of [[csv,'CSV · visible'],[json,'JSON · all returned'],[png,'PNG · chart']]) {
+    button.title = button.textContent;
+    button.setAttribute('aria-label',button.title);
+    button.textContent = caption;
+    downloads.append(button);
+  }
+  return png;
 }
 async function showNotebookHistory() {
   if (durable) return status('Use Export checkout to inspect workspace Git history.');

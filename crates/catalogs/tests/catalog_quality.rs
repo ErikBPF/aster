@@ -23,3 +23,13 @@ async fn provider_http_errors_are_not_empty_success() {
 async fn openmetadata_pages_and_registered_auth() {
     quality::openmetadata_pages_and_registered_auth().await;
 }
+
+#[tokio::test]
+async fn published_views() {
+    quality::published_views().await;
+}
+
+#[tokio::test]
+async fn lineage_anchors_only_direct_table_edges() {
+    quality::lineage_anchors_only_direct_table_edges().await;
+}

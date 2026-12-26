@@ -168,7 +168,9 @@ identity seam. The Compose Keycloak realm in
 [`keycloak/aster-realm.json`](../keycloak/aster-realm.json) is a local OIDC
 evaluation fixture. To use it, point the host-run server at the realm issuer,
 set the client ID, client secret and redirect URI through the environment, and
-leave `ASTER_DEV_LOGIN` unset. Authentik uses the same `oidc` provider with
+leave `ASTER_DEV_LOGIN` unset. For this Keycloak realm set
+`ASTER_IDP_SCOPES=profile`. Its client mapper supplies the groups claim and
+the realm rejects the default `groups` scope. Authentik uses the same `oidc` provider with
 its own issuer and client settings. `ASTER_OIDC_ADMIN_GROUP` and
 `ASTER_OIDC_EDITOR_GROUP` map verified group claims to app roles; this does not
 yet create per-user engine or catalog data identities.

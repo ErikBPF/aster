@@ -186,3 +186,29 @@ mode exposes no contracts through legacy projections until S3 authorization.
 
 Build-host verification: `devenv shell -- just odcs-document-validation`; details and
 independent-review status in [the RV receipt](plans/odcs-ai-catalog-rv.md).
+
+## Review declared and observed fields
+
+Table Details compares the admitted ODCS object's explicit physical names
+with observed columns. It separates missing physical mappings, fields found
+on one side only, and differences in declared and observed type text. A
+difference is a review signal. It does not establish type incompatibility
+or a failed quality check. A catalog name alone cannot select a contract.
+
+Expand a declared field to review its logical and physical types, key position,
+uniqueness, required flag, classification, relationships and quality rules when
+provided. These declarations remain available even for missing or unmapped
+fields. Expanding a field uses the admitted comparison already on the page.
+It does not run a quality check or read sample rows.
+
+For a publicly readable Cube view, choose a published measure, optional
+dimension, time grain and segment. The review panel generates a structured
+Cube query without executing it. It keeps measure and dimension roles even
+when both are numeric. Only members of the selected view appear. The pack
+label comes from the view's `meta.pack` when supplied. The new semantic
+panel and MCP discovery are disabled for catalogs using a shared Cube token.
+Existing read-only schema browsing remains available under catalog policy.
+
+This works from Cube metadata. Aster does not compile authoring sidecars or
+infer ODCS-to-view links from similar names. Executing through Cube requires
+a separate caller-specific authorization and model revision design.

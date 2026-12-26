@@ -34,6 +34,25 @@ identity-simulation example.
 - The example defaults to 12 CPUs and 64 GiB of minikube memory. Override with
   `ASTER_STACK_CPUS` and `ASTER_STACK_MEMORY` if the host needs smaller values.
 
+### Podman process budget
+
+A fresh simulation node uses [containers.conf](../examples/starrocks-authentik-polaris/containers.conf)
+during creation only. An explicit `CONTAINERS_CONF_OVERRIDE` takes precedence.
+With the default Podman limit of 2,048 tasks, node systemd can cap each pod
+scope at 307 tasks. The combined StarRocks frontend and backend need over 1,000.
+
+If an existing disposable profile logs `fork: Resource temporarily unavailable`,
+check `podman exec aster systemctl show -p DefaultTasksMax`. For a low limit,
+prefer a fresh profile. To preserve the example's existing data, run these
+commands only for a confirmed, dedicated simulation node. Replace both
+occurrences of the profile and the Kubernetes context with your own.
+
+```sh
+podman update --pids-limit 16384 aster
+podman exec aster systemctl daemon-reexec
+kubectl --context aster -n starrocks rollout restart deployment/starrocks
+```
+
 ## Single command
 
 After `direnv allow`, the complete walkthrough is one command:
@@ -53,7 +72,7 @@ just getting-started
 2. `just sim-setup` creates the Authentik client/user and patches Alice's
    engine grant.
 3. `just sim-e2e` starts temporary recipe-owned loopback forwards, runs the
-   real Authentik browser login and the StarRocks -> Polaris query, then exits.
+   real Authentik browser login, checks StarRocks queries, downloads and MCP discovery, then exits.
 
 The stack stays running after the command. To use the browser interactively,
 run `just sim-tunnel` and open `http://127.0.0.1:8080`.
@@ -77,7 +96,7 @@ just stack-down sim
 ```
 
 The example's deploy pipeline waits for each component's readiness. If you run
-the native `devspace deploy` directly, run `just minikube-start && just
+the native `devspace deploy` directly, run `just minikube-start sim && just
 build-minikube` first and ensure the active context is `aster` (or pass
 `--kube-context aster`). `just stack-bootstrap sim` adds the minikube start and
 image build before the templated deploy; `just getting-started` adds the
@@ -108,7 +127,7 @@ inspect each phase or operate the native DevSpace project directly.
 
 ```sh
 direnv allow
-just minikube-start
+just minikube-start sim
 just build-minikube
 just stack-up sim        # cd examples/starrocks-authentik-polaris && devspace deploy
 ```
@@ -186,9 +205,41 @@ This runs `tests/aster-sim-login.py` with the Playwright/Chromium packages from
 context and removes them on exit; if ports `8080` or `19000` are already in use
 (for example by `just sim-tunnel`), it fails before running the gate. It signs
 in to Authentik as Alice and posts the same StarRocks/Polaris query from the
-authenticated browser context. It prints the JSON response with
-`rows: [[15000]]`, writes a screenshot to `/tmp/aster-sim-ui.png`, and ends with
-`aster-sim-login OK`.
+authenticated browser context. The first query must return `[[15000]]`.
+
+### Explore orders in a notebook
+
+The browser gate also drives this walkthrough. To repeat it yourself, run
+`just sim-tunnel`, sign in and open **Catalog → polaris → sales → orders**.
+
+1. Inspect the columns. This example delegates queries to StarRocks and browses
+   Polaris with the simulation's catalog credential. It has no authorized
+   preview adapter or lineage provider. A missing preview does not mean the
+   table is empty.
+2. Choose **Ask about this table**, enter a new notebook ID and create it.
+   Review the question and the bounded SQL draft. Neither runs automatically.
+   Close the assistant. The example does not require a model.
+3. Replace the first cell with the following query and choose **Run**.
+
+   ```sql
+   SELECT orderstatus, COUNT(*) AS orders
+   FROM `polaris`.`sales`.`orders`
+   GROUP BY orderstatus
+   ORDER BY orderstatus
+   ```
+
+4. Expect three rows (F, O and P) totaling 15,000 orders. Download the visible
+   CSV and all returned rows as JSON. Select a bar chart with **orderstatus**
+   on X and **orders** on Y. Download PNG. Name the view **Orders by status**,
+   pin it and save the notebook. Pinning stores display choices. Rerun the
+   cell for fresh data.
+
+The gate leaves a uniquely named `orders-*` notebook in the simulation's
+ephemeral storage. It uses Alice's browser session in a local [MCP
+process](ai.md#local-mcp-server) to check discovery, table metadata and the
+saved notebook summary without granting source or row access. Look for
+`Orders by status OK`, `MCP discovery OK` and `aster-sim-login OK`.
+The final screenshot is at `/tmp/aster-sim-ui.png` on the test host.
 
 ## Stop, reset and inspect
 
@@ -210,7 +261,7 @@ authenticated browser context. It prints the JSON response with
 | StarRocks FE exits with `Free capacity left for meta dir ... is less than 5GB` | Free space on the minikube storage filesystem (or lower the StarRocks metadata headroom only in the disposable manifest); the example expects at least 5 GiB free. |
 | StarRocks BE loops with `fork: Resource temporarily unavailable` | Under rootless Podman the minikube container may hit a low pids limit; raise it with `podman update --pids-limit=-1 aster` and restart the StarRocks pod. |
 | `authentik-sim-setup` or `sim-e2e` cannot connect | Wait for `kubectl -n authentik get pods` to show `authentik-server` Ready, and stop any existing forward on ports `8080` or `19000` (`just sim-tunnel` or another tool) before `just sim-setup` / `just sim-e2e`; both recipes require their own forwards. |
-| `just stack-up sim` refuses the context | The recipes require `kubectl config current-context` to equal `ASTER_KUBE_CONTEXT` (default `aster`). Run `just use-minikube` after `just minikube-start`, or set `ASTER_KUBE_CONTEXT` to the intended local context. |
+| `just stack-up sim` refuses the context | The recipes require `kubectl config current-context` to equal `ASTER_KUBE_CONTEXT` (default `aster`). Run `just use-minikube` after `just minikube-start sim`, or set `ASTER_KUBE_CONTEXT` to the intended local context. |
 
 For the underlying configuration and security boundaries, see
 [deployment](deploy.md), [catalogs and compute](catalogs-and-compute.md), and

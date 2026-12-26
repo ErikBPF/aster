@@ -12,7 +12,12 @@ use tower::ServiceExt;
 const GROUP: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const USER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-struct Authority(Mutex<bool>, std::sync::atomic::AtomicBool, Mutex<Vec<bool>>);
+struct Authority(
+    Mutex<bool>,
+    std::sync::atomic::AtomicBool,
+    Mutex<Vec<bool>>,
+    Role,
+);
 #[async_trait::async_trait]
 impl CurrentIdentityProvider for Authority {
     async fn current(&self, _: &str) -> Result<CurrentIdentity> {
@@ -25,7 +30,7 @@ impl CurrentIdentityProvider for Authority {
         Ok(CurrentIdentity {
             user_uuid: USER.into(),
             active: true,
-            roles: vec![Role::Viewer],
+            roles: vec![self.3],
             groups: if member { vec![GROUP.into()] } else { vec![] },
         })
     }
@@ -262,17 +267,8 @@ pub async fn inventory_nested_semantic_annotations_are_detected() {
 }
 
 #[allow(dead_code)]
-pub async fn catalog_detail_uses_exact_contract_binding() {
-    run_case_inner(
-        false,
-        true,
-        true,
-        false,
-        false,
-        false,
-        Some("detail-binding"),
-    )
-    .await;
+pub async fn catalog_admission(case: &str) {
+    run_case_inner(false, true, true, false, false, false, Some(case)).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,6 +282,8 @@ async fn run_case_inner(
     inventory: Option<&str>,
 ) {
     let review = inventory.unwrap_or("");
+    let with_preview = review == "preview-orders";
+    let mock = with_preview || review == "mock-table";
     let inventory = inventory.is_some();
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("compiled")).unwrap();
@@ -438,7 +436,7 @@ async fn run_case_inner(
             );
         }
     }
-    let mock_grants = if review == "mock-table" {
+    let mock_grants = if mock {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/mock-catalog");
         let manifest = std::fs::read(root.join("manifest.json")).unwrap();
@@ -482,6 +480,11 @@ async fn run_case_inner(
         Mutex::new(true),
         std::sync::atomic::AtomicBool::new(false),
         Mutex::new(vec![]),
+        if with_preview {
+            Role::Editor
+        } else {
+            Role::Viewer
+        },
     ));
     let sessions = Arc::new(InMemorySessions::new(3600));
     let now = std::time::SystemTime::now()
@@ -506,7 +509,7 @@ async fn run_case_inner(
         dir.path().join("teams"),
         std::collections::HashMap::from([
             (
-                if review == "mock-table" {
+                if mock {
                     "aster-editors".into()
                 } else {
                     "alpha".into()
@@ -567,7 +570,7 @@ async fn run_case_inner(
         )
         .unwrap();
     }
-    if review == "mock-table" {
+    if mock {
         catalogs.register(Arc::new(aster_catalogs::MockCatalog::new("mock-local")));
         let schemas = ["aster_demo","aster_demo.sales","aster_raw"].map(|namespace| json!({"catalog":"mock-local","namespaceSegments":[namespace],"team":"beta"}));
         std::fs::write(
@@ -576,7 +579,13 @@ async fn run_case_inner(
         )
         .unwrap();
     }
-    if (preview || inventory) && review != "detail-binding" {
+    let engine_grants = InMemoryGrants::new();
+    if with_preview {
+        engine_grants.grant("alice", "engine");
+        engines.register(Arc::new(aster_engines::MockEngine::new(
+            "engine", "fixture", None,
+        )));
+    } else if (preview || inventory) && review != "detail-binding" {
         engines.register(Arc::new(NoExecution(EngineInfo {
             id: EngineId::new("engine"),
             kind: "fixture".into(),
@@ -600,7 +609,7 @@ async fn run_case_inner(
             catalogs: vec![],
             catalog_bindings: if observed {
                 vec![CatalogBindingConfig {
-                    catalog: if review == "mock-table" {
+                    catalog: if mock {
                         "mock-local".into()
                     } else {
                         "warehouse".into()
@@ -617,7 +626,7 @@ async fn run_case_inner(
         },
         engines,
         catalogs,
-        grants: Arc::new(InMemoryGrants::new()),
+        grants: Arc::new(engine_grants),
         audit: Arc::new(InMemoryAudit::new()),
         notebooks: Arc::new(NoNotebooks),
         notebook_owners: Arc::new(InMemoryNotebookOwners::default()),
@@ -646,6 +655,7 @@ async fn run_case_inner(
     }));
     let cookie = format!("aster_session={}", session.sid);
     if review == "detail-binding" {
+        let inspect = router.clone();
         use base64::Engine as _;
         let token = format!(
             "~{}",
@@ -675,9 +685,91 @@ async fn run_case_inner(
             detail["permissions"]["contract"]["path"],
             "compiled/sales.json"
         );
+        assert_eq!(detail["permissions"]["contract"]["pointer"], "/schema/0");
+        assert_eq!(
+            detail["permissions"]["contract"]["comparison"]["status"],
+            "separate_facts"
+        );
+        let response = inspect.oneshot(Request::builder().method("POST").header("content-type","application/json")
+            .uri(format!("/api/catalog/detail?catalog=warehouse&namespace={token}&table=orders&facet=preview"))
+            .header("cookie",&cookie).body(Body::from("{}")).unwrap()).await.unwrap();
+        let sample: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
+                .unwrap();
+        assert_eq!(sample, json!({"status":"unavailable"}));
         return;
     }
-    if review == "mock-table" {
+    if with_preview {
+        let mut grants = mock_grants.unwrap();
+        let digest = grants["grants"][0]["sha256"].as_str().unwrap().to_owned();
+        for (pin, expected) in [
+            ("wrong", StatusCode::FORBIDDEN),
+            (&digest, StatusCode::OK),
+            (&digest, StatusCode::FORBIDDEN),
+        ] {
+            std::fs::write(dir.path().join("grants.json"), grants.to_string()).unwrap();
+            let completion = json!({
+                "sql":"orders.or",
+                "target":{"engine":"engine","catalogContext":"mock-local","schema":"aster_demo"},
+                "contractSelection":{"path":"compiled/aster_demo.orders.yaml","sha256":pin,"object":"/schema/0"}
+            });
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/sql/complete")
+                        .method("POST")
+                        .header("content-type", "application/json")
+                        .header("cookie", &cookie)
+                        .body(Body::from(completion.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "completion admission");
+            let choices = to_bytes(response.into_body(), 65536).await.unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&choices).contains("order_id"),
+                expected == StatusCode::OK
+            );
+            let uri = "/api/catalog/detail?catalog=mock-local&namespace=aster_demo&table=orders&facet=preview";
+            if expected == StatusCode::OK {
+                let unpinned = Request::builder()
+                    .uri(uri)
+                    .method("POST")
+                    .header("content-type", "application/json")
+                    .header("cookie", &cookie)
+                    .body(Body::from("{}"))
+                    .unwrap();
+                assert_eq!(
+                    router.clone().oneshot(unpinned).await.unwrap().status(),
+                    StatusCode::FORBIDDEN,
+                    "unpinned preview"
+                );
+            }
+            let uri = format!("{uri}&expected_digest={pin}");
+            let request = Request::builder()
+                .uri(uri)
+                .method("POST")
+                .header("content-type", "application/json")
+                .header("cookie", &cookie)
+                .body(Body::from("{}"))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), expected);
+            let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            if expected == StatusCode::OK {
+                let sample: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(sample["rows"][0][1], "Ada Lovelace");
+                assert_eq!(sample["columns"][0]["name"], "order_id");
+                grants["grants"] = json!([]);
+            } else {
+                assert!(!String::from_utf8_lossy(&bytes).contains("Ada Lovelace"));
+            }
+        }
+        return;
+    }
+    if mock {
         let grants = mock_grants.unwrap();
         let bindings: Value =
             serde_json::from_slice(&std::fs::read(dir.path().join("bindings.json")).unwrap())

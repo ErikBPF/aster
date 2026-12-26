@@ -316,3 +316,29 @@ separates generic registration/browsing from a real Delta row read. A shared
 Iceberg table browsed through Polaris and read by both Trino and Spark follows
 that evaluation. Those full contracts remain `@unautomated` drafts; the
 configured local manifests and application routing are not completed proof.
+
+## Inspect a table
+
+Choose a table, then **Preview** and **Load sample**. Opening the table
+does not execute SQL. A supported preview requests at most 50 rows from
+one unambiguous engine binding. Protected Trino requires a verified identity,
+one schema segment and current contract admission. The server selects
+explicitly mapped columns and checks the document digest. Trino preview
+sets a 64 MB scan limit, a five-second query deadline and a 1 MiB cumulative
+response budget. Provider support for these limits is required. The local
+mock adapter also supports synthetic orders. Preview does not attach rows
+to a notebook or assistant conversation.
+
+**Lineage** shows direct upstream and downstream tables reported by
+OpenMetadata. Every displayed neighbor must also be visible in the catalog.
+An unavailable provider is different from a successful lookup with no visible
+edges. Observation time records when Aster checked the graph. It does not
+date the source transformation. Relationships alone do not prove data flow.
+
+**Open in notebook** creates a saved notebook with an unexecuted draft
+on compatible targets. Review the proposed engine and SQL. Where there is
+an admitted contract, the new page offers a separate action to load that
+exact version and object. This rechecks access. The reference is removed
+from the URL and the contract contents are excluded from the notebook.
+
+Run `just catalog-navigation-browser` for the browser fixtures.

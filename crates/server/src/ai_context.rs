@@ -182,6 +182,7 @@ pub(crate) async fn selected(
     state: &AppState,
     headers: &HeaderMap,
     selection: &ContractSelection,
+    target: Option<&crate::ai::SqlTarget>,
 ) -> Result<(String, ContractDependency, Vec<String>)> {
     if selection.path.len() > 1024 || selection.sha256.len() != 64 || selection.object.len() > 64 {
         return Err(limit());
@@ -194,6 +195,18 @@ pub(crate) async fn selected(
         &selection.object,
     )
     .await?;
+    if let Some(target) = target {
+        let binding = &prepared["binding"];
+        if binding["status"] == "resolved"
+            && (binding["catalog"] != target.catalog_context
+                || (!target.schema.is_empty()
+                    && binding["namespaceSegments"] != json!([target.schema])))
+        {
+            return Err(CoreError::Invalid(
+                "selected contract does not match the SQL target".into(),
+            ));
+        }
+    }
     let declared = &prepared["declared"];
     if declared["properties"]
         .as_array()

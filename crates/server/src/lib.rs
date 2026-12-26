@@ -21,6 +21,7 @@ mod access;
 mod ai;
 mod ai_context;
 mod api;
+mod catalog_analysis;
 pub mod catalog_assets;
 mod catalog_inventory;
 mod contract_reads;
@@ -1143,8 +1144,11 @@ struct CatalogSummary {
     health: Health,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub(crate) struct QueryBody {
+    // Set only by the admitted, server-generated table preview.
+    #[serde(skip)]
+    preview: bool,
     sql: String,
     engine: Option<String>,
     /// Browse catalog instance selected by the caller, distinct from SQL alias.
@@ -1323,16 +1327,16 @@ async fn run_attempt(
         schema: body.schema.clone(),
         max_rows: body.max_rows,
     };
-    let result = if binding.policy == aster_core::BindingPolicy::Protected {
-        engine
-            .execute_as_verified(
-                request,
-                &aster_core::EngineIdentity {
-                    subject: principal.subject.clone(),
-                    token: engine_token.cloned(),
-                },
-            )
-            .await?
+    let identity = (binding.policy == aster_core::BindingPolicy::Protected).then(|| {
+        aster_core::EngineIdentity {
+            subject: principal.subject.clone(),
+            token: engine_token.cloned(),
+        }
+    });
+    let result = if body.preview {
+        engine.execute_preview(request, identity.as_ref()).await?
+    } else if let Some(identity) = identity {
+        engine.execute_as_verified(request, &identity).await?
     } else {
         engine.execute(request).await?
     };
@@ -2122,6 +2126,7 @@ async fn catalog_tree(
         catalogs.push(serde_json::json!({
             "id": id,
             "kind": catalog.kind(),
+            "semanticViews": catalog.public_semantic_views(),
             "health": catalog.health().await,
         }));
     }
@@ -2133,9 +2138,29 @@ async fn catalog_tree(
 
 #[derive(Deserialize)]
 struct CatalogDetailQuery {
+    facet: Option<String>,
+    expected_digest: Option<String>,
     catalog: String,
     namespace: Option<String>,
     table: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRequest {}
+
+async fn catalog_preview(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<CatalogDetailQuery>,
+    Json(_body): Json<PreviewRequest>,
+) -> Result<Response, ApiError> {
+    if query.facet.as_deref() != Some("preview") {
+        return Err(CoreError::Invalid("expected preview".into()).into());
+    }
+    let principal = principal(&state, &headers).await?;
+    let result = catalog_analysis::inspect(&state, &principal, &headers, query).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(result)).into_response())
 }
 
 async fn catalog_detail(
@@ -2144,6 +2169,14 @@ async fn catalog_detail(
     Query(query): Query<CatalogDetailQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let principal = principal(&state, &headers).await?;
+    if let Some(facet) = &query.facet {
+        if facet != "lineage" {
+            return Err(CoreError::Invalid("unknown read-only table facet".into()).into());
+        }
+        return Ok(Json(
+            catalog_analysis::inspect(&state, &principal, &headers, query).await?,
+        ));
+    }
     authorize(&principal, aster_core::Action::ReadNotebook)?;
     require_catalog_metadata(&state, &principal, &query.catalog)?;
     let entity = catalog_entity(
@@ -2168,6 +2201,7 @@ async fn catalog_detail(
         "kind": catalog.kind(),
         "health": catalog.health().await,
     });
+    let mut selected_table = None;
     if let Some(segments) = namespace_segments.as_deref() {
         details["namespace"] = serde_json::json!(segments.join("."));
         let tables =
@@ -2183,20 +2217,38 @@ async fn catalog_detail(
                 .iter()
                 .find(|entry| entry.table.name == table_name)
                 .ok_or_else(|| CoreError::NotFound("unknown table".into()))?;
+            selected_table = Some(descriptor.table.clone());
             details["table"] = serde_json::json!(descriptor.table.name);
             details["format"] = serde_json::json!(descriptor.format);
             details["baseLocation"] = serde_json::json!(descriptor.base_location);
             details["schemaAvailable"] = serde_json::json!(descriptor.schema_available);
             if descriptor.schema_available {
                 let token = session_provider_token(&state, &headers).await;
-                let schema = catalog
-                    .table_schema_as(&descriptor.table, token.as_deref())
+                let (schema, view) = catalog
+                    .table_details_as(&descriptor.table, token.as_deref())
                     .await?;
+                if let Some(view) = view {
+                    details["semanticView"] = serde_json::json!(view);
+                }
                 details["columns"] = serde_json::json!(schema.columns);
             }
         }
     }
 
+    let contract = if let Some(table) = selected_table
+        .as_ref()
+        .filter(|_| state.compiled_contracts.is_some())
+    {
+        let current = current_identity::current_principal(&state, &headers, false).await?;
+        catalog_analysis::contract(&state, &current, &query.catalog, table, &details["columns"])
+            .await
+    } else {
+        None
+    };
+    let projection = contract
+        .as_ref()
+        .map(catalog_analysis::projection)
+        .unwrap_or_default();
     let mut engines = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for binding in state
@@ -2218,58 +2270,43 @@ async fn catalog_detail(
             Some(engine) => engine.health().await,
             None => Health::Unavailable,
         };
+        let draft = selected_table
+            .as_ref()
+            .filter(|table| {
+                granted
+                    && catalog.authoritative_inventory()
+                    && table.namespace_segments.len() == 1
+                    && details["schemaAvailable"] == true
+                    && (state.compiled_contracts.is_none() || !projection.is_empty())
+            })
+            .and_then(|table| {
+                let engine = state.engines.get(&engine_id)?;
+                catalog_analysis::select_sql(
+                    engine.identifier_quote(),
+                    &binding.native_catalog,
+                    table,
+                    &projection,
+                    50,
+                )
+            });
         engines.push(serde_json::json!({
             "id": binding.engine,
             "granted": granted,
+            "draftSql": draft,
             "health": health,
         }));
     }
-    let mut contract = None;
-    if let (Some(table_name), Some(bundle)) =
-        (query.table.as_deref(), state.compiled_contracts.as_ref())
+    if let Some((binding, _)) = selected_table
+        .as_ref()
+        .and_then(|table| catalog_analysis::preview_engine(&state, &query.catalog, table))
     {
-        for binding in bundle
-            .physical_bindings
+        if engines
             .iter()
-            .flat_map(|config| &config.bindings)
-            .filter(|binding| {
-                binding.catalog == query.catalog
-                    && Some(binding.namespace_segments.as_slice()) == namespace_segments.as_deref()
-                    && binding.physical_name == table_name
-            })
+            .any(|entry| entry["id"] == binding.engine && entry["draftSql"].is_string())
+            && (state.compiled_contracts.is_some()
+                || binding.policy == aster_core::BindingPolicy::Unprotected)
         {
-            let Some(artifact) = bundle
-                .documents
-                .iter()
-                .find(|artifact| artifact.selection.path == binding.path)
-            else {
-                continue;
-            };
-            let Some(object_name) = artifact
-                .document
-                .raw
-                .pointer(&binding.object)
-                .and_then(|object| object["name"].as_str())
-            else {
-                continue;
-            };
-            if crate::contract_reads::read_for_principal(
-                &state,
-                &principal,
-                Some((&artifact.selection.path, &artifact.selection.sha256)),
-            )
-            .await
-            .is_ok()
-            {
-                contract = Some(serde_json::json!({
-                    "id": artifact.selection.id,
-                    "version": artifact.selection.version,
-                    "path": artifact.selection.path,
-                    "object": object_name,
-                    "admission": "admitted",
-                }));
-                break;
-            }
+            details["previewEngine"] = serde_json::json!(binding.engine);
         }
     }
     let permissions = serde_json::json!({
@@ -2495,8 +2532,11 @@ async fn list_notebooks(
 
 #[derive(Deserialize)]
 pub(crate) struct CompleteQuery {
-    /// The cell text up to the caret: the dotted name being typed is its tail.
+    /// Browser callers send just the identifier fragment. Legacy GET also accepts SQL.
     sql: String,
+    target: Option<ai::SqlTarget>,
+    #[serde(rename = "contractSelection")]
+    selection: Option<aster_core::conversation::ContractSelection>,
 }
 
 #[derive(Serialize)]
@@ -2561,14 +2601,146 @@ const SQL_KEYWORDS: &[&str] = &[
 /// Quotes are kept so `"polaris-local".sales.` parses, then stripped per part.
 fn dotted_path(text: &str) -> Vec<&str> {
     let tail = text.trim_end();
-    let start = tail
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '-' || c == '"'))
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    tail[start..]
+    tail.rsplit_once(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '"' | '`')))
+        .map_or(tail, |(_, suffix)| suffix)
         .split('.')
-        .map(|part| part.trim_matches('"'))
+        .map(|part| part.trim_matches(['"', '`']))
         .collect()
+}
+
+async fn complete_editor(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(params): Json<CompleteQuery>,
+) -> Result<Json<Vec<Candidate>>, ApiError> {
+    let Some(target) = params.target.as_ref() else {
+        return complete(State(state), headers, Query(params)).await;
+    };
+    let principal = if state.compiled_contracts.is_some() && params.selection.is_some() {
+        current_identity::current_principal(&state, &headers, false).await?
+    } else {
+        principal(&state, &headers).await?
+    };
+    // Resolution checks notebook read, metadata visibility and the exact compute grant.
+    let (engine, native) = target.resolve(&state, &principal).await?;
+    let quote = engine.identifier_quote();
+    let path = dotted_path(&params.sql);
+    let prefix = path
+        .last()
+        .copied()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut items = vec![];
+    let mut add = |label: &str, kind| {
+        if label.to_ascii_lowercase().starts_with(&prefix) {
+            let mut value = candidate(label.to_owned(), kind);
+            if kind != "keyword"
+                && (value.insert != label
+                    || SQL_KEYWORDS
+                        .iter()
+                        .any(|word| word.eq_ignore_ascii_case(label)))
+            {
+                value.insert = format!(
+                    "{quote}{}{quote}",
+                    label.replace(quote, &format!("{quote}{quote}"))
+                );
+            }
+            items.push(value);
+        }
+    };
+    if path.len() == 1 {
+        for keyword in SQL_KEYWORDS {
+            add(keyword, "keyword");
+        }
+    }
+    // Explicit qualifiers may supply the schema but cannot switch the resolved catalog.
+    let (namespace, table) = match path.as_slice() {
+        [_] => (Some(target.schema.as_str()), None),
+        [catalog, _] if *catalog == native => (None, None),
+        [schema, _] if *schema == target.schema => (Some(*schema), None),
+        [table, _] => (Some(target.schema.as_str()), Some(*table)),
+        [catalog, schema, _] if *catalog == native => (Some(*schema), None),
+        [schema, table, _] if *schema == target.schema => (Some(*schema), Some(*table)),
+        [catalog, schema, table, _] if *catalog == native => (Some(*schema), Some(*table)),
+        _ => return Ok(Json(items)),
+    };
+    if let Some(bundle) = state.compiled_contracts.as_ref() {
+        let Some(selection) = params.selection else {
+            return Ok(Json(items));
+        };
+        // Check current object access without an upstream schema read per keypress.
+        let data = contract_reads::read_for_principal(
+            &state,
+            &principal,
+            Some((&selection.path, &selection.sha256)),
+        )
+        .await?;
+        let mut bindings = bundle
+            .physical_bindings
+            .iter()
+            .flat_map(|config| &config.bindings)
+            .filter(|b| b.path == selection.path && b.object == selection.object);
+        let Some(binding) = bindings.next() else {
+            return Ok(Json(items));
+        };
+        if bindings.next().is_some()
+            || namespace != Some(target.schema.as_str())
+            || binding.catalog != target.catalog_context
+            || binding.namespace_segments.as_slice() != std::slice::from_ref(&target.schema)
+        {
+            return Ok(Json(items));
+        }
+        if let Some(table) = table {
+            if table == binding.physical_name {
+                if let Some(fields) = data["declared"]
+                    .pointer(&selection.object)
+                    .and_then(|o| o["properties"].as_array())
+                {
+                    for field in fields.iter().take(64) {
+                        if let Some(name) = field["physicalName"].as_str() {
+                            add(name, "column");
+                        }
+                    }
+                }
+            }
+        } else {
+            add(&binding.physical_name, "table");
+        }
+    } else if state.access.is_some() || protected_catalogs_present(&state) {
+        return Ok(Json(items));
+    } else if let Some(catalog) = state.catalogs.get(&CatalogId::new(&target.catalog_context)) {
+        let Some(namespace) = namespace else {
+            for schema in catalog
+                .list_namespaces()
+                .await
+                .unwrap_or_default()
+                .iter()
+                .take(256)
+            {
+                add(&schema.name, "schema");
+            }
+            return Ok(Json(items));
+        };
+        if !namespace.is_empty() {
+            if let Some(table) = table {
+                let reference = aster_core::TableRef {
+                    namespace: namespace.to_owned(),
+                    namespace_segments: vec![],
+                    name: table.to_owned(),
+                };
+                if let Ok(schema) = catalog.table_schema(&reference).await {
+                    for field in schema.columns.iter().take(64) {
+                        add(&field.name, "column");
+                    }
+                }
+            } else if let Ok(tables) = catalog.list_tables(namespace).await {
+                for table in tables.iter().take(256) {
+                    add(&table.name, "table");
+                }
+            }
+        }
+    }
+    Ok(Json(items))
 }
 
 /// Completion for the editor. It never fails the request: an unreachable catalog
@@ -2595,7 +2767,7 @@ async fn complete(
     let wanted = |label: &str| label.to_ascii_lowercase().starts_with(&prefix);
 
     let mut candidates = Vec::new();
-    if state.compiled_contracts.is_some() {
+    if state.compiled_contracts.is_some() || state.access.is_some() {
         // Legacy completion has no exact object scope or replay provenance.
         for keyword in SQL_KEYWORDS {
             if wanted(keyword) {
@@ -3166,7 +3338,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/assets/{name}", get(web::asset))
         .route("/api/catalogs", get(list_catalogs))
         .route("/api/catalog/tree", get(catalog_tree))
-        .route("/api/catalog/detail", get(catalog_detail))
+        .route(
+            "/api/catalog/detail",
+            get(catalog_detail).post(catalog_preview),
+        )
         .route(
             "/api/catalog/docs",
             get(catalog_docs).put(save_catalog_docs),
@@ -3174,7 +3349,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/catalog/asset", get(catalog_asset))
         .route("/api/contracts", get(list_contracts))
         .route("/api/query", post(run_query))
-        .route("/api/sql/complete", get(complete))
+        .route("/api/sql/complete", get(complete).post(complete_editor))
         .route("/api/audit", get(list_audit))
         .route("/api/state", get(get_state).put(put_state))
         .route("/api/notebooks", get(list_notebooks))

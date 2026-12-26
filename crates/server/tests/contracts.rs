@@ -23,6 +23,8 @@ use cucumber::{given, then, when, World};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "support/analysis.rs"]
+mod analysis;
 #[path = "support/backend_identity.rs"]
 mod backend_identity;
 #[path = "support/git_transaction.rs"]

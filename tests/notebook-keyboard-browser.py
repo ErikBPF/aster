@@ -124,7 +124,7 @@ def check(page):
     page.unroute('**/api/query')
     # A late completion response cannot reopen suggestions in navigation mode.
     completions=[]
-    page.route('**/api/sql/complete?*',lambda route:completions.append(route))
+    page.route('**/api/sql/complete',lambda route:completions.append(route))
     later.fill('SEL')
     page.evaluate('clearTimeout(completeTimer); void requestComplete(document.activeElement)')
     page.wait_for_timeout(100)
@@ -135,7 +135,7 @@ def check(page):
         route.fulfill(json=[{'label':'SELECT','kind':'keyword','insert':'SELECT'}])
     page.wait_for_timeout(100)
     assert not page.evaluate('completeOpen()'),'stale completion reopened after navigation'
-    page.unroute('**/api/sql/complete?*')
+    page.unroute('**/api/sql/complete')
     # Markdown editor accelerators render/advance without dispatching SQL.
     requests.clear()
     page.route('**/api/query', result)

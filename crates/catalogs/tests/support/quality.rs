@@ -680,3 +680,75 @@ pub async fn openmetadata_pages_and_registered_auth() {
         );
     }
 }
+
+pub async fn published_views() {
+    let f = Fixture::start(true).await;
+    f.respond(
+        "/cubejs-api/v1/meta",
+        200,
+        json!({"cubes":[
+        {"name":"Orders","measures":[],"dimensions":[]},
+        {"type":"view","name":"Sales","meta":{"pack":"shop"},
+         "measures":[{"name":"Sales.count","type":"number"}],
+         "dimensions":[{"name":"Sales.month","type":"time"}],
+         "segments":[{"name":"Sales.paid"}]}]}),
+    );
+    let cube = CubeCatalog::new("c", &f.endpoint, "cubejs-api")
+        .with_root_certificate(f.certificate.clone());
+    let views = cube.list_tables("views").await.unwrap();
+    assert_eq!(views.len(), 1, "published views must be discoverable");
+    assert_eq!(views[0].name, "Sales");
+    let (_, view) = cube.table_details_as(&views[0], None).await.unwrap();
+    let view = view.unwrap();
+    assert_eq!(view.pack.as_deref(), Some("shop"));
+    assert_eq!(view.measures[0].name, "Sales.count");
+    assert_eq!(view.dimensions[0].data_type.as_deref(), Some("time"));
+    assert_eq!(view.segments[0].name, "Sales.paid");
+    assert_eq!(cube.list_tables("cubes").await.unwrap().len(), 1);
+    let shared = cube.with_token(Some("fixture".to_string()));
+    assert!(!shared.public_semantic_views());
+    assert!(shared
+        .table_details_as(&views[0], None)
+        .await
+        .unwrap()
+        .1
+        .is_none());
+}
+
+pub async fn lineage_anchors_only_direct_table_edges() {
+    let f = Fixture::start(true).await;
+    let id = "8ad971d8-0ba8-4603-9411-202a258d0815";
+    let order =
+        json!({"name":"orders","type":"table","id":id,"fullyQualifiedName":"svc.db.sales.orders"});
+    f.respond(
+        "/api/v1/tables?limit=200&fields=columns&databaseSchema=svc.db.sales",
+        200,
+        json!({"data":[order]}),
+    );
+    let path = format!("/api/v1/lineage/table/{id}?upstreamDepth=1&downstreamDepth=1");
+    let mut graph = json!({"entity":order,
+        "nodes":[{"id":"a","type":"table","name":"raw","fullyQualifiedName":"svc.db.input.raw"},
+                 {"id":"b","type":"table","name":"total","fullyQualifiedName":"svc.db.sales.total"},
+                 {"id":"c","type":"dashboard","name":"chart","fullyQualifiedName":"svc.db.sales.chart"}],
+        "upstreamEdges":[{"fromEntity":"a","toEntity":id},{"fromEntity":"b","toEntity":"a"}],
+        "downstreamEdges":[{"fromEntity":id,"toEntity":"b"},{"fromEntity":id,"toEntity":"c"}]});
+    f.respond(&path, 200, graph.clone());
+    let table = TableRef {
+        namespace: "svc.db.sales".into(),
+        namespace_segments: vec!["svc.db.sales".into()],
+        name: "orders".into(),
+    };
+    let result = f
+        .om()
+        .table_lineage(&table)
+        .await
+        .unwrap()
+        .expect("lineage should be available");
+    assert_eq!(result.upstream.len(), 1);
+    assert_eq!(result.upstream[0].namespace, "svc.db.input");
+    assert_eq!(result.downstream.len(), 1);
+    assert_eq!(result.downstream[0].name, "total");
+    graph["entity"]["id"] = json!("wrong");
+    f.respond(&path, 200, graph);
+    assert!(f.om().table_lineage(&table).await.is_err());
+}
