@@ -1,5 +1,7 @@
 use super::{managed_compute::verified_session, workspace_fixture::*, Contract};
-use aster_core::{Notebook, NotebookOwners, NotebookStore, Principal, Role, SessionRegistry};
+use aster_core::{
+    Notebook, NotebookOwners, NotebookStore, Principal, Role, SessionRegistry, UserState,
+};
 use aster_server::TeamWorkspaces;
 use axum::http::StatusCode;
 use cucumber::{given, then, when};
@@ -757,6 +759,18 @@ async fn two_helpers(w: &mut Contract) {
             StatusCode::OK
         );
     }
+    let state = &t.f().user_state;
+    state.put_helper("alice", "base", "alpha").await.unwrap();
+    assert_eq!(
+        state.get_helper("alice", "base").await.unwrap().as_deref(),
+        Some("alpha")
+    );
+    for (team, session, _) in t.contexts() {
+        assert_eq!(
+            t.context(team, session, "helper", "session").await,
+            json!({"helper":null})
+        );
+    }
 }
 
 #[when("Alice selects different helpers for each team and Alpha session")]
@@ -805,6 +819,15 @@ async fn no_unqualified(w: &mut Contract) {
         .await
         .status(),
         StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        t.f()
+            .user_state
+            .get_helper("alice", "base")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("alpha")
     );
     own_choices(w).await;
 }

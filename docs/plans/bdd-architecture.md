@@ -271,3 +271,15 @@ binding that decision.
 passed locally with `BDD_BOUND_OK`, 34 core and 184 server scenarios
 (916 steps), including six journeys. The 255 remaining draft cases are
 outside that result. The separate native recipes above ran locally.
+
+### Helper isolation review
+
+[PR 42](https://github.com/ErikBPF/aster/pull/42) at `2aa1e6e` lacked a
+pre-existing legacy choice. A stale runner from another checkout failed
+discovery. After rebuilding, the precondition failed with `None` instead
+of `Some("alpha")`. Seeding Alice's choice for `base` lets the test check
+three empty workspace selections before writing explicit choices, then
+verify that the denied request leaves the legacy value unchanged.
+All five `@team-context` examples and six native `workspace_private_context`
+tests passed, as did workspace Clippy. The failure concerned test setup.
+No production fallback was observed or changed.

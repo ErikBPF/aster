@@ -715,6 +715,10 @@ async fn workspace_private_context_helper_choice_does_not_cross_teams_or_session
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(json_body(response).await["helper"], expected);
     }
+    assert_eq!(
+        f.user_state.get_helper("alice", "base").await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]

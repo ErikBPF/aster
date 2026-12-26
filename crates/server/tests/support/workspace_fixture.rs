@@ -81,6 +81,7 @@ pub struct Fixture {
     pub temp: tempfile::TempDir,
     pub app: Router,
     llm: Arc<InMemoryLlm>,
+    pub user_state: Arc<InMemoryUserState>,
     pub dir: PathBuf,
     pub root: PathBuf,
     pub policies: HashMap<String, TeamPolicy>,
@@ -180,6 +181,7 @@ pub async fn fixture_with_combined_services(
     }
     let owners = Arc::new(InMemoryNotebookOwners::default());
     let llm = Arc::new(InMemoryLlm::new());
+    let user_state = Arc::new(InMemoryUserState::new());
     let state = AppState {
         catalog_assets: None,
         skills: Arc::new(aster_core::skills::InMemorySkills::default()),
@@ -230,7 +232,7 @@ pub async fn fixture_with_combined_services(
         sessions: sessions.clone(),
         handshakes: Arc::new(InMemoryHandshakes::new(300)),
         session_ttl_seconds: 3600,
-        user_state: Arc::new(InMemoryUserState::new()),
+        user_state: user_state.clone(),
         secrets: Arc::new(InMemorySecrets::new()),
         identity: None,
         // The four model fixtures use an isolated HTTP mock; real identity still
@@ -241,6 +243,7 @@ pub async fn fixture_with_combined_services(
     Fixture {
         temp,
         llm,
+        user_state,
         app: app(Arc::new(state)),
         dir,
         root,
