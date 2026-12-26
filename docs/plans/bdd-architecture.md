@@ -131,3 +131,12 @@ these additional checks against the same two existing scenarios.
 `just repo-check features team-browser-validation ai-registry-browser`
 passed on the isolated browser change, including 37 registry flows.
 The fixtures use controlled responses. Hosted CI remains unverified.
+
+### Browser CI follow-up
+
+[Run 52000372738](https://github.com/ErikBPF/aster/actions/runs/52000372738)
+on `832360c` timed out navigating during import cancellation. The previous
+check could read the unchanged draft before the asynchronous file read
+reached its confirmation prompt. Wait for the actual dialog and dismiss
+it once before checking the draft. All 37 flows passed locally with
+`just ai-registry-browser`. The timeout alone cannot establish its cause.
