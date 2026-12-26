@@ -1,8 +1,5 @@
-# V2b behavior contract. Dedicated router tests cover part of this draft;
-# bind these steps before treating the feature as an automated contract.
-# Local bare repositories are fixtures, not live GitHub synchronization.
-@contract @unautomated
-Feature: Team-bound notebook workspaces
+@contract @flow-notebooks @team-isolation
+Feature: Session and personal notebooks stay inside the selected team
 
   Scenario: Two teams configure separate targets and default ancestry
     Given Alpha and Beta have different allowed repositories and default branches
@@ -43,13 +40,6 @@ Feature: Team-bound notebook workspaces
     When the caller supplies group, team and repository headers
     Then Aster refuses without selecting a default repository
     And no branch is created
-
-  Scenario: Removing current UUID membership revokes an active workspace session
-    Given Alice has an active verified session with a cached Alpha group path
-    And the current identity provider confirms Alice's Alpha member UUID
-    When Alice is removed from that current group while her session remains active
-    Then Alpha notebook read, save, recovery, Sync, conversation and helper requests are refused
-    And a team-qualified Connect conversation request is refused before a helper call
 
   Scenario: Current identity without a UUID team policy cannot use cached claims
     Given Alice has an active verified session with a cached Alpha group path
@@ -93,38 +83,3 @@ Feature: Team-bound notebook workspaces
     Then the new session does not silently adopt the old notebook
     And Alice can inspect the old notebook through an explicit recovery path
     And Bob cannot inspect Alice's recovery branch
-
-  @unautomated
-  Scenario: Conversation memory follows the server-derived workspace
-    Given Alice has the same notebook ID in Alpha, Beta and two Alpha sessions
-    When Alice opens each notebook's conversation
-    Then each team and session has a distinct private transcript
-    And no request-supplied branch or workspace key can select another transcript
-
-  @unautomated
-  Scenario: Helper choice follows the server-derived workspace
-    Given Alice registered two personal helpers and has the same notebook ID in two teams
-    When Alice selects different helpers for each team and Alpha session
-    Then each notebook workspace retains only its own helper choice
-    And a legacy unqualified helper choice cannot leak into a team workspace
-
-  @unautomated
-  Scenario: Connect chat and helper choice use the same private workspace as REST
-    Given Alice has notebook base in Alpha and Beta session workspaces
-    When Alice sends a Connect chat turn for Alpha using her current session
-    And Alice selects a Connect helper for that workspace
-    Then Alpha REST reads the new conversation and helper choice
-    And Beta REST reads neither Alpha's turn nor its helper choice
-
-  @unautomated
-  Scenario: Denied Connect chat never reaches the helper
-    Given Alice has notebook base in Alpha and an available helper
-    When a foreign member, revoked session, or missing notebook requests a Connect turn
-    Then Aster refuses before calling the helper or appending a turn
-
-  Scenario: Browser notebook actions stay in the selected team workspace
-    Given Alice has notebook base in Alpha's session and personal workspaces
-    When Alice opens the team notebook page and switches between Session and Personal
-    Then the page identifies the selected workspace without accepting a Git branch from the browser
-    And Save commits locally while a separate Sync action targets that workspace
-    And chat and helper choice use the same team and workspace context

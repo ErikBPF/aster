@@ -3,7 +3,7 @@ mod github_app;
 
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use aster_core::InMemorySecrets;
 use axum::extract::State;
@@ -31,19 +31,20 @@ async fn expired_token_request() -> Json<Value> {
     Json(json!({"token":"expired-test-token","expires_at":"2000-01-01T00:00:00Z"}))
 }
 
-#[derive(Clone)]
 struct RepositoryFixture {
     installation_id: u64,
     repository_id: u64,
 }
 
-async fn repository_installation(State(fixture): State<RepositoryFixture>) -> Json<Value> {
-    Json(json!({"id":fixture.installation_id}))
+async fn repository_installation(
+    State(fixture): State<Arc<Mutex<RepositoryFixture>>>,
+) -> Json<Value> {
+    Json(json!({"id":fixture.lock().unwrap().installation_id}))
 }
 
-async fn repository_metadata(State(fixture): State<RepositoryFixture>) -> Json<Value> {
+async fn repository_metadata(State(fixture): State<Arc<Mutex<RepositoryFixture>>>) -> Json<Value> {
     Json(json!({
-        "id":fixture.repository_id,
+        "id":fixture.lock().unwrap().repository_id,
         "full_name":"acme/notebooks",
         "default_branch":"main"
     }))
@@ -202,34 +203,49 @@ async fn repository_identity_requires_exact_installation_and_numeric_id() {
         "TEST_GITHUB_APP_KEY",
         std::str::from_utf8(&key.stdout).unwrap(),
     );
-    for (installation_id, repository_id, allowed) in
-        [(73, 101, true), (74, 101, false), (73, 102, false)]
-    {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new()
-                    .route(
-                        "/repos/acme/notebooks/installation",
-                        get(repository_installation),
-                    )
-                    .route("/repos/acme/notebooks", get(repository_metadata))
-                    .route(
-                        "/app/installations/73/access_tokens",
-                        post(verification_token_request),
-                    )
-                    .with_state(RepositoryFixture {
-                        installation_id,
-                        repository_id,
-                    }),
-            )
-            .await
-            .unwrap();
-        });
-        let app =
-            GithubApp::new_for_test(&origin, 41, "TEST_GITHUB_APP_KEY", secrets.clone()).unwrap();
+    let fixture = Arc::new(Mutex::new(RepositoryFixture {
+        installation_id: 73,
+        repository_id: 101,
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let state = fixture.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/repos/acme/notebooks/installation",
+                    get(repository_installation),
+                )
+                .route("/repos/acme/notebooks", get(repository_metadata))
+                .route(
+                    "/app/installations/73/access_tokens",
+                    post(verification_token_request),
+                )
+                .route("/repos/acme/notebooks/git/ref/heads/main", get(default_ref))
+                .with_state(state),
+        )
+        .await
+        .unwrap();
+    });
+    let app = GithubApp::new_for_test(&origin, 41, "TEST_GITHUB_APP_KEY", secrets).unwrap();
+    for (installation_id, repository_id, allowed) in [
+        (73, 101, true),
+        (74, 101, false),
+        (73, 102, false),
+        (73, 101, true),
+    ] {
+        *fixture.lock().unwrap() = RepositoryFixture {
+            installation_id,
+            repository_id,
+        };
+        assert_eq!(
+            app.verified_default_commit("acme/notebooks", 73, 101, "main")
+                .await
+                .is_ok(),
+            allowed
+        );
         assert_eq!(
             app.verify_repository("acme/notebooks", 73, 101)
                 .await
@@ -248,8 +264,8 @@ async fn repository_identity_requires_exact_installation_and_numeric_id() {
             assert_eq!(credential.token, "disposable-test-token");
             assert!(credential.ca_bundle.is_none());
         }
-        server.abort();
     }
+    server.abort();
 }
 
 #[tokio::test]
@@ -286,10 +302,10 @@ async fn configured_default_branch_yields_only_its_exact_commit() {
                     "/app/installations/73/access_tokens",
                     post(verification_token_request),
                 )
-                .with_state(RepositoryFixture {
+                .with_state(Arc::new(Mutex::new(RepositoryFixture {
                     installation_id: 73,
                     repository_id: 101,
-                }),
+                }))),
         )
         .await
         .unwrap();

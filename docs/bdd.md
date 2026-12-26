@@ -54,6 +54,21 @@ Each parent is an executable example in the server harness. The server is where 
 | [Ask for help](../crates/server/features/journey-assistance.feature) | [Core contract selection](../crates/core/features/data-contracts.feature) | Server → catalog admission → captured helper request. The visible schema arrives and the hidden catalog receives no request. | Model quality and external endpoint availability require separate evaluation. |
 | [Reach the service](../crates/server/features/journey-service.feature) | [Core session lifecycle](../crates/core/src/session-state.feature) | Mounted router → public health and private catalog login redirect. | Real gateway, controller reconciliation and identity-provider behavior need their own tests. |
 
+## Notebook boundaries
+
+Follow [the notebook journey](../crates/server/features/journey-notebooks.feature) through these checks in the project shell.
+
+| Contract | Binding and evidence |
+|---|---|
+| [Local saves](../crates/server/src/notebook-local-transaction.feature) | [Git store steps](../crates/server/tests/support/git_transaction.rs) inspect commits, staging and locks in a separate process. |
+| [Team isolation](../crates/server/src/team-notebook-isolation.feature) and [private context](../crates/server/src/team-notebook-context.feature) | [Router steps](../crates/server/tests/support/team_isolation.rs) use local repositories, sessions and a loopback helper. Run `just team-browser-validation` to check Session and Personal requests in Chromium against controlled responses. |
+| [Team Sync](../crates/server/src/team-notebook-sync.feature) | [Router steps](../crates/server/tests/support/remote_sync.rs) compare each owner's local commit with the remote ref and recover a notebook in an independent clone. |
+| [Push recovery](../crates/server/src/sync-recovery.feature) and [repository ownership](../crates/server/src/team-repository-identity.feature) | `just notebook-sync-validation` checks concurrent ref changes, retries after a lost acknowledgement and duplicate repository IDs. |
+| [Credentials](../crates/server/tests/github-sync-credentials.feature) and [target verification](../crates/server/tests/team-target-verification.feature) | Run both `just github-app-adapter-validation` for mocked GitHub identity and loopback HTTPS and `just notebook-team-target-validation` for persisted versions and audit records. |
+| [UUID revocation](../crates/server/tests/team-membership-revocation.feature) | `just notebook-team-target-validation` selects `postgres_team_target_route_refreshes_membership_on_every_workspace_request` in [the native suite](../crates/server/tests/notebook_isolation.rs). Requires disposable PostgreSQL and uses a fixture identity provider. |
+
+Run `cargo test -p aster-server --test contracts -- --tags "@git-transaction or @team-isolation or @team-context or @team-sync"` for the 39 local examples. Production GitHub sync and live identity-provider behavior need separate evidence.
+
 ## Terraform-managed access
 
 Aster reads the policy file at startup. Current group membership controls what each caller can see and do. Follow the same decision across these boundaries.
@@ -140,7 +155,7 @@ The [map test](../crates/server/tests/behavior_map.rs) parses Gherkin through Cu
 
 - **journey** uses `@contract @journey @flow-<name>` on a server feature. Give each flow one parent. Write separate scenarios for distinct outcomes.
 - **module** uses `@contract @flow-<name>` on detailed features. This index label currently groups all detailed contracts. It does not distinguish the three recommended placement levels. The current Cucumber runners cover core and server. Each current flow needs both. A new owner needs a real runner, workspace registration and an update to the map check.
-- **rust** and **tooling** have separately named tests. Inspect their assertions before crediting individual examples. **postgres** uses `just db-search-path-check`. **live** requires the backend stack. Neither external lane runs in the default workspace suite.
+- **rust** and **tooling** have separately named tests. Inspect their assertions before crediting individual examples. **postgres** uses `just db-search-path-check` or `just notebook-team-target-validation`. **live** requires the backend stack. Neither external lane runs in the default workspace suite.
 - **draft** lacks a Gherkin binding. Equivalent unit tests may already exist. The [migration list](../tests/bdd-backlog.txt) records the existing files outside direct Cucumber execution by content digest. A changed file requires migration. Delete its entry when bound. Never regenerate the list to hide a failure.
 
 For quick feedback use `cargo test -p aster-server --test contracts -- --tags @journey`. A filtered run can select zero scenarios or override normal selection. Inspect the summary and always run the unfiltered gate. Workspace CI includes the inventory and both Cucumber binaries. The tag link establishes ownership. Review the actual assertions for semantic agreement. The [execution check](../tests/check-bdd.sh) compares the complete summary counts to the index. A successful `just bdd` covers bound cases. Run `just bdd-complete` to check the stronger requirement that no feature remains outside the bindings.

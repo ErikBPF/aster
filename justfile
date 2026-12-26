@@ -1029,8 +1029,15 @@ notebook-sync-validation:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo test -p aster-server --test notebook_remote_sync -- --list | grep -q ': test$'
-    cargo test -p aster-server --lib remote_ref_ -- --list | grep -q ': test$'
-    cargo test -p aster-server --lib pending_push_ -- --list | grep -q ': test$'
+    selected="$(cargo test -p aster-server --lib -- --list)"
+    for case in \
+        remote_ref_advanced_during_sync_preserves_both_commits \
+        remote_ref_created_during_sync_requires_a_new_observation \
+        remote_ref_deleted_during_sync_is_not_recreated \
+        pending_push_survives_lost_ack_and_ref_deletion \
+        pending_push_reconciles_only_the_exact_bound_remote; do
+        grep -Fxq "gitstore::tests::$case: test" <<<"$selected"
+    done
     cargo test -p aster-server --lib one_repository_id_cannot_be_assigned_to_two_team_policies -- --list | grep -q ': test$'
     cargo test -p aster-server --test notebook_remote_sync
     cargo test -p aster-server --lib remote_ref_
@@ -1052,7 +1059,14 @@ notebook-team-target-validation:
 github-app-adapter-validation:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo test -p aster-server --test github_app -- --list | grep -q ': test$'
+    selected="$(cargo test -p aster-server --test github_app -- --list)"
+    for case in \
+        installation_token_request_is_signed_and_scoped_to_one_repository \
+        repository_identity_requires_exact_installation_and_numeric_id \
+        repository_verification_never_follows_a_credentialed_redirect \
+        explicit_pull_request_retry_reuses_exact_repository_head_and_base; do
+        grep -Fxq "$case: test" <<<"$selected"
+    done
     cargo test -p aster-server --lib credential_helper_refuses_a_different_origin -- --list | grep -q ': test$'
     cargo test -p aster-server --test github_app
     cargo test -p aster-server --lib credential_helper_refuses_a_different_origin

@@ -1622,7 +1622,7 @@ mod tests {
         store.sync_local_fixture(&remote).await.unwrap();
         let mut changed = notebook("nb1");
         changed.cells[0].sql = "SELECT 2".into();
-        store.save(&changed, "alice").await.unwrap();
+        let local = store.save(&changed, "alice").await.unwrap();
 
         assert!(matches!(
             store.sync_local_fixture_sync_with(&remote, || {
@@ -1632,6 +1632,44 @@ mod tests {
             Err(CoreError::Conflict(_))
         ));
         assert!(git_in(&remote, &["rev-parse", "--verify", reference]).is_err());
+        assert_eq!(store.git(&["rev-parse", "HEAD"]).unwrap().trim(), local);
+    }
+
+    #[tokio::test]
+    async fn remote_ref_advanced_during_sync_preserves_both_commits() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = root.path().join("remote.git");
+        git_in(root.path(), &["init", "--bare", "-q", "remote.git"]).unwrap();
+        let store = GitNotebookStore::open(root.path().join("checkout"), "sessions/alice").unwrap();
+        store.save(&notebook("base"), "alice").await.unwrap();
+        store.sync_local_fixture(&remote).await.unwrap();
+        let local = store.save(&notebook("local"), "alice").await.unwrap();
+        let reference = "refs/heads/sessions/alice";
+        // A sibling of the local commit advances the observed tip just before push.
+        let other = store
+            .git(&[
+                "commit-tree",
+                "HEAD~1^{tree}",
+                "-p",
+                "HEAD^",
+                "-m",
+                "other writer",
+            ])
+            .unwrap();
+        let result = store.sync_local_fixture_sync_with(&remote, || {
+            store.git(&[
+                "push",
+                remote.to_str().unwrap(),
+                &format!("{}:{reference}", other.trim()),
+            ])?;
+            Ok(())
+        });
+        assert!(matches!(result, Err(CoreError::Conflict(_))));
+        assert_eq!(
+            git_in(&remote, &["rev-parse", reference]).unwrap().trim(),
+            other.trim()
+        );
+        assert_eq!(store.git(&["rev-parse", "HEAD"]).unwrap().trim(), local);
     }
 
     #[tokio::test]
@@ -1659,6 +1697,16 @@ mod tests {
                 .trim(),
             local
         );
+        drop(store);
+        let store = GitNotebookStore::open(root.join("checkout"), "sessions/alice").unwrap();
+        let intent = store
+            .read_sync_marker(&store.sync_marker_path().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(intent.pending);
+        assert_eq!(intent.destination, remote.to_str().unwrap());
+        assert_eq!(intent.reference, reference);
+        assert_eq!(intent.local, local);
         git_in(&remote, &["update-ref", "-d", reference]).unwrap();
         assert!(matches!(
             store.sync_local_fixture(&remote).await,
@@ -1717,7 +1765,7 @@ mod tests {
         store.save(&notebook("nb1"), "alice").await.unwrap();
         let mut changed = notebook("nb1");
         changed.cells[0].sql = "SELECT 2".into();
-        store.save(&changed, "alice").await.unwrap();
+        let local = store.save(&changed, "alice").await.unwrap();
         let prior = store.git(&["rev-parse", "HEAD^"]).unwrap();
         let reference = "refs/heads/sessions/alice";
 
@@ -1738,6 +1786,7 @@ mod tests {
                 .trim(),
             prior.trim()
         );
+        assert_eq!(store.git(&["rev-parse", "HEAD"]).unwrap().trim(), local);
     }
 
     #[tokio::test]

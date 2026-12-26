@@ -1,6 +1,4 @@
-# Behavior contract: local Git save transaction.
-# Status: draft Gherkin; executable regressions live in gitstore.rs unit tests.
-@unautomated
+@contract @flow-notebooks @git-transaction
 Feature: A local notebook save is one committed change
 
   Scenario: Repeating an unchanged save keeps the revision
