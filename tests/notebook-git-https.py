@@ -71,6 +71,12 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
             auth = self.headers.get("Authorization", "")
             valid = auth == "Basic " + base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode()
             seen.append((self.path, valid))
+            if self.path.startswith("/redirect.git/") and valid:
+                self.send_response(302)
+                self.send_header("Location", f"https://localhost:{server.server_port}/unexpected.git/info/refs")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             if not valid:
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", 'Basic realm="aster-test"')
@@ -223,6 +229,8 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
     assert set(argv_log.read_text().splitlines()) == {"0"}, "Git argv contained token"
     assert any(valid and "git-upload-pack" in path for path, valid in seen)
     assert any(valid and "git-receive-pack" in path for path, valid in seen)
+    assert any(path.startswith("/redirect.git/") and valid for path, valid in seen)
+    assert not any(path.startswith("/unexpected.git/") for path, _ in seen)
     print("notebook-git-https OK")
     server.shutdown()
     server.server_close()

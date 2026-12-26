@@ -150,25 +150,24 @@ with no remote update can also leave an intent requiring operator recovery.
 This local fixture is not enabled by production `build_state` and does not
 prove a live GitHub installation or complete Sync status UI.
 
-**Still planned:** The accepted [remote sync contract](../crates/server/features/notebook-remote-sync.feature)
-uses a shared GitHub repository configured separately for each team by a
-designated maintainer with verified team membership. That maintainer also
-configures the team's default branch. Aster must verify that the target is
-authorized for that team before accepting the change. Members without the
-maintainer designation and maintainers of another team cannot change it.
-The repository contains authorized personal/session branches. The same
-numeric repository ID cannot be assigned to two team policies while branch
-names lack a team prefix; startup refuses such a policy before activation.
-Save commits locally; a separate **Sync** action will push the authorized
-branch and verify its remote revision. Each personal/session branch starts
-from the team default branch; only its owner may sync it through Aster, and
-promotion uses a separate pull request. GitHub repository readers may inspect
-those branches. An administrator must assign the owner of each legacy notebook
-before migration; unassigned notebooks remain read-only. Remote recovery,
-accurate sync status, failure handling and branch isolation are required. This
-is an `@unautomated` draft; conflict UX and a named disposable GitHub target
-for live validation remain open. No global repository is assumed. Do not label
-a local commit as remotely saved.
+[Team Sync](../crates/server/src/team-notebook-sync.feature) uses the
+team's configured repository and default branch. A designated maintainer
+with verified team membership can change that target. Aster rejects
+[duplicate numeric repository IDs](../crates/server/src/team-repository-identity.feature)
+because branch names lack a team prefix. Personal and session branches
+start from the team default. GitHub repository readers may inspect them.
+Promotion requires a separate pull request.
+
+**When the remote advances**, the local team Sync route reports a conflict
+and preserves the checkout. The [automatic refresh draft](../crates/server/features/notebook-remote-sync.feature)
+describes fast-forwarding a clean editor. The separate Pull action in
+recoverable workspaces does not implement that behavior for team Sync.
+
+[Notebook checks](bdd.md#notebook-boundaries) exercise target verification,
+push recovery and credentials in separate fixtures. Production activation,
+conflict UX and validation against a named disposable GitHub installation
+remain open. Before migration, an administrator must assign an owner to
+each legacy notebook. Unassigned notebooks must stay read-only.
 
 ## Recoverable web workspaces (opt-in)
 

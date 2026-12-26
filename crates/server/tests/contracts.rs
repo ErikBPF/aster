@@ -25,6 +25,8 @@ use tower::ServiceExt;
 
 #[path = "support/backend_identity.rs"]
 mod backend_identity;
+#[path = "support/git_transaction.rs"]
+mod git_transaction;
 #[path = "support/managed_admin.rs"]
 mod managed_admin;
 #[path = "support/managed_compute_steps.rs"]
@@ -35,6 +37,10 @@ mod managed_helpers;
 mod managed_replacement;
 #[path = "support/managed_startup.rs"]
 mod managed_startup;
+#[path = "support/team_isolation.rs"]
+mod team_isolation;
+#[path = "support/workspace_fixture.rs"]
+mod workspace_fixture;
 
 #[path = "support/catalog_assets.rs"]
 mod catalog_assets;
@@ -398,6 +404,8 @@ impl SessionRegistry for FailingSessions {
 
 #[derive(Default, World)]
 struct Contract {
+    tx: git_transaction::Transaction,
+    team: team_isolation::Team,
     managed_admin: managed_admin::Fixture,
     managed_compute: managed_compute::Fixture,
     managed_helper: Option<managed_helpers::Helper>,
@@ -3741,6 +3749,9 @@ mod oidc_browser;
 /// Native tests and drafts are tracked separately by the behavior map.
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--probe-checkout") {
+        return git_transaction::probe_checkout(std::env::args_os().nth(2).unwrap().into());
+    }
     println!("BDD_RUNNER server");
     let _ = tracing_subscriber::fmt()
         .with_env_filter("error")

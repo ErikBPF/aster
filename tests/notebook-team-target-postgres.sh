@@ -14,6 +14,7 @@ grep -q '^team_git_boot_tests::team_only_boot_needs_no_shared_model_registry_or_
 route_selected=$("${cargo_env[@]}" cargo test -p aster-server --test notebook_isolation postgres_team_target_route_ -- --ignored --list)
 grep -q '^postgres_team_target_route_uses_fresh_uuid_groups_and_never_activates_workspace: test$' <<<"$route_selected"
 grep -q '^postgres_team_target_route_multi_repository_registry_is_scoped_and_versioned: test$' <<<"$route_selected"
+grep -q '^postgres_team_target_route_refreshes_membership_on_every_workspace_request: test$' <<<"$route_selected"
 name="aster-team-target-pg-$RANDOM-$$"
 cleanup() { podman rm -f "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT

@@ -142,6 +142,11 @@ async fn notebook_git_https_sync_pushes_exact_branch_without_persisting_token() 
         )
         .await
         .unwrap();
+    let redirect = url.replace("/repo.git", "/redirect.git");
+    assert!(store
+        .sync_https(&redirect, &token, Some(&ca))
+        .await
+        .is_err());
     let synced = store.sync_https(&url, &token, Some(&ca)).await.unwrap();
     assert_eq!(synced, local);
     let remote = Command::new("git")
@@ -154,6 +159,8 @@ async fn notebook_git_https_sync_pushes_exact_branch_without_persisting_token() 
     let config = std::fs::read_to_string(checkout.join(".git/config")).unwrap();
     assert!(!config.contains(&token));
     assert!(!url.contains(&token));
+    let content = std::fs::read_to_string(checkout.join("sales.aster")).unwrap();
+    assert!(!content.contains(&token));
 
     store
         .save(

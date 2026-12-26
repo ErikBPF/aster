@@ -307,10 +307,18 @@ mod tests {
             installation_id: 41,
             allowed_repositories: HashMap::from([("example/shared".into(), 73)]),
         };
-        let policy = HashMap::from([("alpha".into(), rule.clone()), ("beta".into(), rule)]);
+        let mut beta = rule.clone();
+        beta.allowed_repositories = HashMap::from([("example/renamed".into(), 74)]);
+        let mut policy = HashMap::from([("alpha".into(), rule), ("beta".into(), beta)]);
+        validate_policy(&policy).unwrap();
+        policy
+            .get_mut("beta")
+            .unwrap()
+            .allowed_repositories
+            .insert("example/renamed".into(), 73);
         assert!(matches!(
             validate_policy(&policy),
-            Err(CoreError::Invalid(_))
+            Err(CoreError::Invalid(reason)) if reason == "repository ID belongs to multiple team targets"
         ));
     }
 

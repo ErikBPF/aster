@@ -152,3 +152,134 @@ existing behavior. No policy, entitlement or data migration is involved.
 
 The isolated branch passed the behavior map, all 15 `@managed-access`
 scenarios and all 38 flows in `just ai-registry-browser`.
+
+## Notebook persistence and isolation
+
+Seed: “do as recomended. Check that global agent flow is also being used on codex”
+
+PL at `28574c1`. Keep the existing notebooks journey as the cross-client
+contract. The Git store owns local transactions and administrative locks.
+The team router owns workspace selection and recovery. No live repository writes or migration of private settings.
+
+IP. Keep the original scenario text for migrated notebook cases. Move
+local transactions beside gitstore.rs, bind through the public store in
+tests/support and assert file, revision, index and independent process
+outcomes. Verify isolation through the router and real local repositories.
+Run focused
+Cucumber tags and verify the counts before accepting BDD_BOUND_OK from
+`just bdd`. Check native regressions and `just ci`. An unbound case or a
+new assertion failure is evidence about the test or contract it exercises,
+not retroactive product RED. Retain the existing native tests.
+
+### Binding results and review
+
+The [notebook checks](../bdd.md#notebook-boundaries) cover 29 local cases
+and one PostgreSQL case. Comparing scenario bodies against `28574c1` as
+a multiset after stripping draft tags confirmed all 30 exactly once.
+`just bdd-map` passed and the index records 271 remaining drafts.
+The migration does not claim a product failure for pre-existing behavior.
+The local runner first rejected missing bindings for 11 transaction, 13
+isolation and five context scenarios. The PostgreSQL case extends the
+existing native test with a helper call counter and an explicit selection
+check. The three team routes passed on a disposable PostgreSQL 17 instance.
+
+Independent review found that development sessions and distinct UUIDs
+across Alice's logins weakened the examples. The bindings now use verified
+editors with stable identities. The browser fixture checks both helper
+request headers and the selected workspace for Save, Sync and chat.
+A restart check caught premature temporary directory cleanup. The fixture
+now outlives the reopened Git store.
+
+The workspace server runner with
+`--tags "@managed-access or @team-isolation or @team-context or @git-transaction or @journey"`
+passed 50 scenarios and 224 steps. The native notebook suite passed 27
+and ignored seven external cases before the separate PostgreSQL run.
+`just trino-data-policy-validation` passed the positive read and payroll
+denial through the adapter and managed router. The fixtures establish no
+production grants or deployment. Formatting, Clippy, provider inventory,
+repository checks and relative links passed.
+
+The full PostgreSQL recipe `just notebook-team-target-validation` passed
+nine tests. Concurrent Cargo rebuilds exposed a separate Git probe issue
+in the initial full runs. Launching the runner from a temporary hard link
+and removing the link before the child probe reproduced all three failures.
+Launching the running executable via `/proc/self/exe` on Linux brought that
+same run from 8/11 to 11/11. Other platforms retain the original executable
+lookup. The 50 focused scenarios passed again.
+
+The first `just ci` exited 143. Its retry used the earlier probe and
+failed three Git steps and two ODCS browser steps. After the probe fix,
+`just bdd` passed 34/34 core and 172/174 server cases. Both remaining
+failures were Playwright click timeouts in `odcs-s7-bound.feature`.
+The team browser also timed out on Save. The registry run passed the
+managed case before stalling at the compact composer viewport check,
+which reproduced on unchanged main. A blank visible page received no
+animation frame in two seconds with either Chromium build.
+
+`devenv shell -- just ci` passed locally, including 34 core and 174 server
+scenarios (871 steps), both ODCS browser cases, both team workspaces and
+38 AI registry flows. The browser checks use controlled responses for
+team and registry requests. GitHub execution and hardware acceleration
+remain unverified. The 271 draft cases remain outside this result.
+
+### Remote sync and recovery
+
+Seed: “continue”
+
+At `28574c1`, the 17 scenarios in `crates/server/features/notebook-remote-sync.feature`
+were drafts. The team route calls `sync_local_fixture` with a server-owned
+branch. The Git store checks ancestry, records push intent, leases the ref
+and rechecks its revision. A clean remote advance currently returns a
+conflict. The separate durable Pull action does not establish automatic
+refresh for team Sync.
+
+Plan. Use the authenticated team router and disposable bare repositories
+for ownership, default branches, independent recovery and failure cases.
+Bind repository ID validation and journal races beside the Rust code that
+owns those checks. Compare all scenario bodies to the original and run
+the focused bindings, native tests and unfiltered workspace gate. A local
+push cannot prove GitHub installation permissions, remote branch protection
+or deployed credentials.
+
+**Binding evidence.** Before the new steps, all ten `@team-sync` cases
+failed discovery with undefined steps. That establishes a binding gap.
+There was no failing product assertion for this migration. The [notebook
+checks](../bdd.md#notebook-boundaries) now pass all 39 focused Cucumber
+examples (161 steps), including those ten. Comparing scenario bodies
+against `28574c1` found all 17 exactly once across the ten router examples,
+six native examples and one remaining draft.
+
+**Review and recovery.** The first draft could miss swapped branch owners.
+The revised check compares each authenticated owner's local ref and commit
+to the corresponding remote and checks that unrelated repositories stay
+unchanged. `just notebook-sync-validation` passed 15 tests, including an
+advance between fetch and push and a checkout reopened after a lost
+acknowledgement. `just github-app-adapter-validation` passed ten tests,
+including a cross-host redirect over loopback HTTPS. The nine disposable
+PostgreSQL tests in `just notebook-team-target-validation` passed, including
+the unchanged target and audit trail after rejected updates.
+
+**Limits.** The router denies promotion through Sync. The separate adapter
+tests cover explicit pull request retries. These fixtures do not exercise
+a deployed GitHub policy. No Sync runtime change or data migration was
+needed. Keep the [clean advance draft](../../crates/server/features/notebook-remote-sync.feature)
+open until the team decides whether Sync should refresh a clean editor
+or remain push-only. Check the team router and browser together when
+binding that decision.
+
+**Final validation.** `just bdd-map` regenerated the index. `just ci`
+passed locally with `BDD_BOUND_OK`, 34 core and 184 server scenarios
+(916 steps), including six journeys. The 255 remaining draft cases are
+outside that result. The separate native recipes above ran locally.
+
+### Helper isolation review
+
+[PR 42](https://github.com/ErikBPF/aster/pull/42) at `2aa1e6e` lacked a
+pre-existing legacy choice. A stale runner from another checkout failed
+discovery. After rebuilding, the precondition failed with `None` instead
+of `Some("alpha")`. Seeding Alice's choice for `base` lets the test check
+three empty workspace selections before writing explicit choices, then
+verify that the denied request leaves the legacy value unchanged.
+All five `@team-context` examples and six native `workspace_private_context`
+tests passed, as did workspace Clippy. The failure concerned test setup.
+No production fallback was observed or changed.
