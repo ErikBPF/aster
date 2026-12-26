@@ -107,6 +107,11 @@ async fn invalid(_: &mut Contract) {
     results("PASS Avoid misleading charts").await;
 }
 
+#[then("Sum draws separate bars and legend entries for NULL and the literal ∅ at the same X")]
+async fn distinct_series(_: &mut Contract) {
+    results("PASS Sum null and literal series separately").await;
+}
+
 #[then("CSV and JSON keep every BIGINT digit on both query paths and unsafe numeric charting is refused")]
 async fn integer(_: &mut Contract) {
     results("PASS Preserve large integers on both query paths").await;
