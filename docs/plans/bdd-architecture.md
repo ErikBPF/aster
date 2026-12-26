@@ -111,3 +111,23 @@ After rebasing onto `9445344`, the inventory has 85 files and 522 cases. Of thos
 Before the rebase, `just ci` passed with 34 core and 139 server scenarios, including all six journeys. All 712 steps passed. Native tests reported 391 passes and 46 ignored cases. Two chart renders skipped one resource each during schema validation. `just bdd-complete` still fails on 45 files outside direct Cucumber execution. These comprise 32 draft files and 13 files with separate checks, including the new Trino case. The independent review confirmed the 15 original scenarios were preserved verbatim. Chromium verified the updated inventory, filters and search. No production deployment ran.
 
 After rebasing on `d4538f2`, the managed access run passed all 14 cases and 65 steps. The backend identity suite passed all eight tests. The disposable Trino run passed the adapter and route checks, including payroll denial. The compute browser check and the explorer checks passed. The index now records 178 Cucumber cases, 43 cases with separate checks and 301 drafts. These focused runs do not establish a full workspace pass at this revision.
+
+## Browser validation on 2026-12-26
+
+Seed: “continue with improvements”
+
+The project shell now passes `--use-gl=disabled` to its test Chromium.
+The same visible page received an animation frame with this flag alone.
+This leaves production browsers unchanged. The team fixture also needed
+the notebook toolbar, context controls and composer attachments. It now
+uses the application cell template and selects the model through the
+visible picker. Both workspaces passed Save, Sync, helper and chat checks.
+
+Three assertions in `tests/repo-setup.sh` failed before adding the
+browser commands to the local gate and GitHub workflow. They passed
+afterward. The tooling digest for `features/repo-setup.feature` records
+these additional checks against the same two existing scenarios.
+
+`just repo-check features team-browser-validation ai-registry-browser`
+passed on the isolated browser change, including 37 registry flows.
+The fixtures use controlled responses. Hosted CI remains unverified.

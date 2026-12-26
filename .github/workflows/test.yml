@@ -129,6 +129,11 @@ jobs:
       - name: Test
         run: bash tests/check-bdd.sh cargo test --workspace
 
+      - name: Browser checks
+        run: |
+          python3 tests/team-browser.py
+          python3 tests/ai-registry-browser.py
+
       # Saved regardless of the job outcome: a red gate must still seed the
       # cache, which is exactly the case the combined action cannot cover.
       # Skipped on an exact key hit (the entry already exists; saving it again

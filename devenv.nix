@@ -8,7 +8,10 @@
   env.PROTOC = "${pkgs.protobuf}/bin/protoc";
   env.PROTOC_INCLUDE = "${pkgs.protobuf}/include";
 
-  env.ASTER_BROWSER_EXECUTABLE = "${pkgs.chromium}/bin/chromium";
+  # Headless Chromium can stall before its first frame on hosts with GPU drivers.
+  env.ASTER_BROWSER_EXECUTABLE = pkgs.writeShellScript "aster-test-chromium" ''
+    exec ${pkgs.chromium}/bin/chromium --use-gl=disabled "$@"
+  '';
 
   packages = [
     # rust toolchain: pinned by the declared devenv, not by a host install
