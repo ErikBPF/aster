@@ -2601,11 +2601,8 @@ const SQL_KEYWORDS: &[&str] = &[
 /// Quotes are kept so `"polaris-local".sales.` parses, then stripped per part.
 fn dotted_path(text: &str) -> Vec<&str> {
     let tail = text.trim_end();
-    let start = tail
-        .rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '"' | '`')))
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    tail[start..]
+    tail.rsplit_once(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '"' | '`')))
+        .map_or(tail, |(_, suffix)| suffix)
         .split('.')
         .map(|part| part.trim_matches(['"', '`']))
         .collect()

@@ -1043,10 +1043,11 @@ function resultChart(body, rows, columns, kind, x, y, series, aggregate, scope, 
     const value = row[y] == null ? null : resultNumber(row[y]);
     if (Number.isNaN(value) || (scatter && Number.isNaN(key))) return fail('Choose numeric values within the safe integer range for Y and for scatter X.');
     if (key == null || typeof key === 'object') return fail('Choose a non-empty scalar X column.');
-    const label = series < 0 ? '' : String(row[series] ?? '∅');
-    if (!groups.has(label)) groups.set(label, new Map());
+    const seriesKey = series < 0 ? null : row[series];
+    if (seriesKey != null && typeof seriesKey === 'object') return fail('Choose a scalar series column.');
+    if (!groups.has(seriesKey)) groups.set(seriesKey, new Map());
     if (groups.size > 8) return fail('Filter to eight or fewer series.');
-    const group = groups.get(label);
+    const group = groups.get(seriesKey);
     keys.add(key);
     if (group.has(key)) {
       if (!aggregate) return fail('Duplicate X values. Select an aggregation or split by series.');
@@ -1107,9 +1108,12 @@ function resultChart(body, rows, columns, kind, x, y, series, aggregate, scope, 
   }
   const colors = ['#3154ce','#b45309','#08745e','#873ac0','#c02d50','#17657e','#4c5921','#63442e'];
   let index = 0;
-  for (const [label, group] of groups) {
+  for (const [seriesKey, group] of groups) {
     ctx.fillStyle = ctx.strokeStyle = colors[index];
-    if (series >= 0) ctx.fillText('● ' + label,75+index*115,57,110);
+    if (series >= 0) {
+      const label = seriesKey == null ? '∅' : JSON.stringify(seriesKey);
+      ctx.fillText('● ' + label,75+index*115,57,110);
+    }
     const width = step * 0.8 / groups.size;
     let previous = false;
     labels.forEach((key,i) => {

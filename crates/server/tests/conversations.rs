@@ -1350,6 +1350,7 @@ async fn identifier_suggestions_use_selected_schema_without_model_calls() {
     let app = app(Arc::new(state));
     for (sql, schema, expected) in [
         ("orders.or", "sales", "order_id"),
+        ("SELECT\u{a0}orders.or", "sales", "order_id"),
         ("\"orders\".or", "sales", "order_id"),
         ("`orders`.or", "sales", "order_id"),
         ("polaris.sa", "", "sales"),

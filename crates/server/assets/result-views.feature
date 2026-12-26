@@ -10,5 +10,8 @@ Feature: Explore the returned rows without repeating a query
   Scenario: Avoid misleading charts
     Then duplicate keys require aggregation and incompatible values prevent chart downloads
 
+  Scenario: Sum null and literal series separately
+    Then Sum draws separate bars and legend entries for NULL and the literal ∅ at the same X
+
   Scenario: Preserve large integers on both query paths
     Then CSV and JSON keep every BIGINT digit on both query paths and unsafe numeric charting is refused

@@ -97,6 +97,34 @@ def incompatible(page):
     expect(page.get_by_role('img')).to_be_visible()
 
 
+def distinct_series(page):
+    page.evaluate("""() => {
+        const ctx = CanvasRenderingContext2D.prototype;
+        const fill = ctx.fillRect;
+        ctx.fillRect = function(x, y, width, height) {
+            // Exclude the background and horizontal grid lines.
+            if (height > 1 && height < this.canvas.height) (this.canvas.bars ??= []).push(height);
+            return fill.call(this, x, y, width, height);
+        };
+        const original = ctx.fillText;
+        ctx.fillText = function(text, ...args) {
+            if (text.startsWith('● ')) (this.canvas.legend ??= []).push(text);
+            return original.call(this, text, ...args);
+        };
+    }""")
+    render(page, {**data, 'columns': data['columns'] + [{'name': 'Region', 'type': 'text'}],
+                  'rows': [['Jan', 1, None], ['Jan', 1, None], ['Jan', 4, '∅']]})
+    page.get_by_label('Result view').select_option('bar')
+    page.get_by_label('Series').select_option('2')
+    page.get_by_label('Aggregation').select_option('sum')
+    canvas = page.get_by_role('img')
+    legend = canvas.evaluate('c => c.legend')
+    assert legend == ['● ∅', '● "∅"'], legend
+    first, second = canvas.evaluate('c => c.bars')
+    assert second == 2 * first, (first, second)
+    assert download(page, 'Download chart as PNG').read_bytes().startswith(b'\x89PNG')
+
+
 def integers(page):
     for workspace in [False, True]:
         page.evaluate("""async workspace => {
@@ -128,7 +156,9 @@ def integers(page):
 
 
 bindings = {'Export a partial view': partial, 'Reopen a named view without storing rows': saved,
-            'Avoid misleading charts': incompatible, 'Preserve large integers on both query paths': integers}
+            'Avoid misleading charts': incompatible,
+            'Sum null and literal series separately': distinct_series,
+            'Preserve large integers on both query paths': integers}
 feature = (server / 'assets/result-views.feature').read_text()
 titles = [line.split('Scenario: ')[1] for line in feature.splitlines() if 'Scenario: ' in line]
 assert titles == list(bindings)
