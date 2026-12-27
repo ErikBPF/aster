@@ -149,12 +149,38 @@ The [session interface](../crates/core/src/state.rs) and [session contract](../c
 
 Use the [placement guide](../CONTRIBUTING.md#where-behavior-contracts-live) for component, module and implementation files. Run `just bdd-explore` after a move. Search for the scenario title and check that its path occurs once.
 
+## Contract placement
+
+Group the files for a capability with one shared `@capability-<name>` and
+the same `@flow-<journey>` tags on each feature. Each file describes one
+level. Its definition tag names a regular file in that directory.
+Use the [contract hierarchy](../crates/server/tests/contract-hierarchy.feature)
+as a module-only example. The [generated placements](behavior-index.md#contract-placement)
+link each classified rule to its owner.
+
+| Capability | Definition tag | Example |
+|---|---|---|
+| A small promise | `@module-behavior_map.rs` | A contributor can trace a rule to its definition. |
+| A substantial change | `@component-Chart.yaml` | A release carries the approved grants to the server. |
+| Its interface | `@module-main.tf` | Terraform publishes exactly the requested grants. |
+| Its mechanics | `@implementation-server-deployment.yaml` | Each release pins the mounted policy bytes. |
+
+An implementation needs its module. A component needs both its module
+and implementation. Separate the contracts even if they share a definition.
+The inventory checks these relationships. Reviewers still check whether a
+change is substantial and whether the tests actually exercise the handoff.
+
+The [legacy paths](../tests/bdd-legacy-placements.txt) have no verified
+placement level. Remove a path when classifying or retiring it. Never
+add an exception for a new file. A journey crosses owners and remains
+separate from the placement levels.
+
 ## Reading the index
 
 The [map test](../crates/server/tests/behavior_map.rs) parses Gherkin through Cucumber, checks links and counts example rows. The [index](behavior-index.md) describes selection. Only runner results establish execution.
 
 - **journey** uses `@contract @journey @flow-<name>` on a server feature. Give each flow one parent. Write separate scenarios for distinct outcomes.
-- **module** uses `@contract @flow-<name>` on detailed features. This index label currently groups all detailed contracts. It does not distinguish the three recommended placement levels. The current Cucumber runners cover core and server. Each current flow needs both. A new owner needs a real runner, workspace registration and an update to the map check.
+- **module** uses `@contract @flow-<name>` on detailed features. This execution lane includes every non-journey Cucumber contract, regardless of placement level. The current Cucumber runners cover core and server. Each current flow needs both. A new owner needs a real runner, workspace registration and an update to the map check.
 - **rust-bound** scenarios use `@contract @native @flow-<name>` on the feature and one `@test-<exact libtest name>` per scenario. The generated list links each scenario to a unique Rust test. Both `just bdd` and `just ci` require a single passing result for every listed name. Include its Cargo target in the BDD recipe. Browser and MCP checks use the server Cucumber runner, which verifies each fixture's individual success marker.
 - **rust** and **tooling** have separately named tests. Inspect their assertions before crediting individual examples. **postgres** uses `just db-search-path-check`, `just notebook-team-target-validation` and `just metadata-bootstrap` for disposable database checks. **live** requires the backend stack. Neither external lane runs in the default workspace suite.
 - **draft** lacks a Gherkin binding. Equivalent unit tests may already exist. The [migration list](../tests/bdd-backlog.txt) records the existing files outside direct Cucumber execution by content digest. A changed file requires migration. Delete its entry when bound. Never regenerate the list to hide a failure.

@@ -58,8 +58,10 @@ verify the handoff across owners in the journey.
 The engine paths above illustrate placement. For a working example, follow
 [session state](crates/core/src/session-state.feature) beside
 [`SessionRegistry`](crates/core/src/state.rs) to its [binding](crates/core/tests/features.rs).
-The [inventory](crates/server/tests/behavior_map.rs) scans `crates/**/*.feature`
-and `features/**/*.feature`. The core and server runners each search their
+The [inventory](crates/server/tests/behavior_map.rs) scans `crates/`, `features/`,
+`charts/aster/` and `terraform/access-policy/`. Declare each new contract’s
+[capability and definition](docs/bdd.md#contract-placement) at feature level.
+The core and server runners each search their
 entire crate, including the existing `features/` directory. Other crates need
 a runner before the same claim applies. Keep a contract discoverable while
 moving it. Update the file, discovery, bindings and links together. Regenerate

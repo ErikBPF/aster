@@ -61,8 +61,15 @@ docker-clippy: build-dev
 features:
     #!/usr/bin/env bash
     set -euo pipefail
-    shopt -s nullglob globstar dotglob
-    files=(features/**/*.feature crates/**/*.feature)
+    roots=(features crates)
+    for dir in charts/aster terraform/access-policy; do
+      if [[ -d "$dir" ]]; then roots+=("$dir"); fi
+    done
+    for dir in "${roots[@]}"; do
+      [[ -d "$dir" && ! -L "$dir" && ! -L "${dir%/*}" ]] || { echo "invalid feature root: $dir"; exit 1; }
+    done
+    mapfile -d '' files < <(find "${roots[@]}" \
+      \( -name .terraform -o -path charts/aster/charts \) -prune -o -type f -iname '*.feature' -print0)
     [[ ${#files[@]} -gt 0 ]] || { echo "no .feature files found"; exit 1; }
     fail=0
     for f in "${files[@]}"; do

@@ -215,7 +215,7 @@ check "every workflow action is pinned to a full commit SHA" \
 check "the features recipe covers root, legacy and colocated contracts" \
   bash -c '
     set -euo pipefail
-    count=$(find features crates -type f -name "*.feature" | wc -l)
+    count=$(grep -Fc ".feature](" docs/behavior-index.md)
     just features | grep -Fx "features OK: $count file(s)"
   '
 
