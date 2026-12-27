@@ -1,4 +1,4 @@
-@contract @native @flow-catalogs
+@contract @native @flow-catalogs @capability-declared-lineage @implementation-polaris_lineage.rs
 Feature: Declared transformations for Polaris tables
 
   @test-polaris_declared_lineage

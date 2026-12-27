@@ -16,6 +16,9 @@ fn collect_features(dir: &Path, files: &mut Vec<PathBuf>) {
         let kind = entry.file_type().unwrap();
         let path = entry.path();
         if kind.is_dir() {
+            if entry.file_name() == ".terraform" || path.ends_with("charts/aster/charts") {
+                continue;
+            }
             collect_features(&path, files);
         } else if path
             .extension()
@@ -83,7 +86,10 @@ fn duplicate_scenario_titles() {
 
 #[test]
 fn behavior_map() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
     let mut backlog = BTreeMap::new();
     for line in include_str!("../../../tests/bdd-backlog.txt").lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
@@ -101,8 +107,25 @@ fn behavior_map() {
     }
 
     let mut files = Vec::new();
-    collect_features(&root.join("features"), &mut files);
-    collect_features(&root.join("crates"), &mut files);
+    for dir in [
+        "features",
+        "crates",
+        "charts/aster",
+        "terraform/access-policy",
+    ] {
+        let source = root.join(dir);
+        if !source.try_exists().unwrap()
+            && matches!(dir, "charts/aster" | "terraform/access-policy")
+        {
+            continue;
+        }
+        assert_eq!(source.canonicalize().unwrap(), source, "symlink in {dir}");
+        collect_features(&source, &mut files);
+    }
+    let mut legacy: BTreeSet<_> = include_str!("../../../tests/bdd-legacy-placements.txt")
+        .lines()
+        .collect();
+    let mut contracts = Vec::new();
     let mut names = BTreeSet::new();
     let mut journeys = BTreeSet::new();
     let mut details = BTreeSet::new();
@@ -212,6 +235,20 @@ fn behavior_map() {
             );
             (flow.to_owned(), lane)
         };
+        if lane != "journey" {
+            if legacy.remove(path.as_str()) {
+                assert!(
+                    !feature.tags.iter().any(|t| t.starts_with("capability-")),
+                    "{path}: remove its legacy placement exception"
+                );
+            } else {
+                assert!(
+                    bound || native,
+                    "{path}: new contracts cannot enter the backlog"
+                );
+                contracts.push((path.clone(), feature.tags));
+            }
+        }
         *totals.entry(lane).or_insert(0) += count;
         rows.push((flows, lane, owner.to_owned(), name, path, count));
     }
@@ -220,6 +257,7 @@ fn behavior_map() {
         "stale backlog entries: {:?}",
         backlog.keys()
     );
+    assert!(legacy.is_empty(), "stale placement exceptions: {legacy:?}");
     assert!(!journeys.is_empty());
     for flow in &journeys {
         for owner in ["core", "server"] {
@@ -245,6 +283,10 @@ fn behavior_map() {
         )
         .unwrap();
     }
+    index.push_str("\n## Contract placement\n\n");
+    for placement in placements(&root, &contracts, &journeys).unwrap() {
+        writeln!(index, "{placement}").unwrap();
+    }
     index.push_str("\n## Required native tests\n\n");
     for (test, scenario) in rust_tests {
         writeln!(index, "- Rust test `{test}` for {scenario}").unwrap();
@@ -257,4 +299,163 @@ fn behavior_map() {
         fs::read_to_string(dest).is_ok_and(|s| s == index),
         "stale behavior index. Run just bdd-map"
     );
+}
+
+fn placements(
+    root: &Path,
+    contracts: &[(String, Vec<String>)],
+    journeys: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let mut groups = BTreeMap::new();
+    let mut rows = Vec::new();
+    for (path, tags) in contracts {
+        let mut capability = None;
+        let mut definition = None;
+        let mut flows = BTreeSet::new();
+        for tag in tags {
+            let (key, value) = tag.split_once('-').unwrap_or((tag, ""));
+            match key {
+                "flow" if journeys.contains(value) && flows.insert(value) => (),
+                "capability"
+                    if capability.is_none()
+                        && value.split('-').all(|part| {
+                            !part.is_empty()
+                                && part
+                                    .bytes()
+                                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                        }) =>
+                {
+                    capability = Some(value)
+                }
+                "component" | "module" | "implementation" if definition.is_none() => {
+                    definition = Some((key, value))
+                }
+                "flow" | "capability" | "component" | "module" | "implementation" | "level" => {
+                    return Err(format!("{path}: invalid or duplicate @{tag}"))
+                }
+                _ if value.contains('.') => {
+                    return Err(format!("{path}: unsupported definition @{tag}"))
+                }
+                _ => (),
+            }
+        }
+        let (Some(group), Some((level, file))) = (capability, definition) else {
+            return Err(format!("{path}: set one capability and one definition"));
+        };
+        if flows.is_empty()
+            || file.is_empty()
+            || file.starts_with('.')
+            || file.to_ascii_lowercase().ends_with(".feature")
+            || !file
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+        {
+            return Err(format!(
+                "{path}: expected a journey and adjacent definition"
+            ));
+        }
+        let source = Path::new(path).with_file_name(file);
+        if !root
+            .join(&source)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+        {
+            return Err(format!("{path}: missing regular definition {file}"));
+        }
+        let (expected, levels) = groups
+            .entry(group)
+            .or_insert_with(|| (flows.clone(), BTreeSet::new()));
+        if *expected != flows {
+            return Err(format!("{path}: disconnected journeys for {group}"));
+        }
+        levels.insert(level);
+        rows.push(format!(
+            "- {group} [{level}](../{}) — `{path}`",
+            source.display()
+        ));
+    }
+    for (group, (_, levels)) in groups {
+        if !levels.contains("module")
+            || (levels.contains("component") && !levels.contains("implementation"))
+        {
+            return Err(format!(
+                "{group}: need a module and all three levels for a component"
+            ));
+        }
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+fn check_example(examples: &[&str]) -> Result<Vec<String>, String> {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("lib.rs"), "").unwrap();
+    fs::write(dir.path().join("RULE.FEATURE"), "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("lib.rs", dir.path().join("alias.rs")).unwrap();
+    let contracts: Vec<_> = examples
+        .iter()
+        .enumerate()
+        .map(|(i, tags)| {
+            (
+                format!("case-{i}.feature"),
+                tags.split_whitespace().map(String::from).collect(),
+            )
+        })
+        .collect();
+    placements(
+        dir.path(),
+        &contracts,
+        &BTreeSet::from(["service".to_owned(), "compute".to_owned()]),
+    )
+}
+
+const MODULE: &str = "flow-service capability-access module-lib.rs";
+const COMPONENT: &str = "flow-service capability-access component-lib.rs";
+const IMPLEMENTATION: &str = "flow-service capability-access implementation-lib.rs";
+
+#[test]
+fn contract_owner() {
+    check_example(&[MODULE]).unwrap();
+    for tags in [
+        "",
+        "module-missing.rs",
+        "module-../lib.rs",
+        "module-alias.rs",
+        "module-RULE.FEATURE",
+        "module-lib.rs module-lib.rs",
+        "module-lib.rs implementation-lib.rs",
+        "module-lib.rs capability-other",
+        "level-module",
+        "module-lib.rs interface-other.rs",
+        "module-lib.rs level-unsupported",
+    ] {
+        assert!(
+            check_example(&[&format!("flow-service capability-access {tags}")]).is_err(),
+            "accepted {tags}"
+        );
+    }
+    assert!(check_example(&["flow-service module-lib.rs"]).is_err());
+    assert!(check_example(&["flow-service capability--- module-lib.rs"]).is_err());
+    assert!(check_example(&["flow-service capability-a--b module-lib.rs"]).is_err());
+}
+
+#[test]
+fn contract_levels() {
+    check_example(&[MODULE]).unwrap();
+    check_example(&[COMPONENT, MODULE, IMPLEMENTATION]).unwrap();
+    assert!(check_example(&[COMPONENT, MODULE]).is_err());
+    assert!(check_example(&[IMPLEMENTATION]).is_err());
+}
+
+#[test]
+fn contract_flow() {
+    check_example(&[COMPONENT, MODULE, IMPLEMENTATION]).unwrap();
+    assert!(check_example(&["flow-unknown capability-access module-lib.rs"]).is_err());
+    assert!(check_example(&[
+        COMPONENT,
+        "flow-compute capability-access module-lib.rs",
+        IMPLEMENTATION
+    ])
+    .is_err());
 }

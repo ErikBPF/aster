@@ -1,4 +1,4 @@
-@contract @native @flow-catalogs
+@contract @native @flow-catalogs @capability-declared-lineage @module-catalog_analysis.rs
 Feature: Caller-visible lineage
   @test-declared_lineage_requires_visible_peers_and_fields
   Scenario: Inspect a transformation without disclosing hidden dependencies
