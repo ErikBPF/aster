@@ -18,6 +18,7 @@ Feature: Repository conventions and starting setup
   Scenario: One command is the gate
     When a contributor runs the gate
     Then it checks formatting, lints, tests, behavior contracts and the repository contract
+    And the managed deployment check exercises policy generation, chart rendering and server startup
     And Chromium checks team workspace actions and AI registry permissions
     And the gate rejects missing, empty, skipped or swapped runner summaries
     And the devenv test entry point runs the same gate
@@ -29,6 +30,7 @@ Feature: Repository conventions and starting setup
     And it installs the build-time tools the runner image does not ship
     And it installs the browser the contract harness drives
     And it runs the same team workspace and AI registry browser checks as the local gate
+    And it checks the managed deployment with Terraform before accepting the build
     And it restores the cargo cache before the gate and saves it whatever the outcome
     And it caches the compiled target, which only the default branch seeds
     And its target cache key is shared by the restore and the save, stays stable across lockfile-only releases and follows the toolchain

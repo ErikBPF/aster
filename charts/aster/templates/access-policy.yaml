@@ -1,0 +1,9 @@
+{{- with .Values.server.managedAccess }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Release.Name }}-access-{{ .sha256 }}
+immutable: true
+data:
+  policy.json: {{ .policyJson | quote }}
+{{- end }}

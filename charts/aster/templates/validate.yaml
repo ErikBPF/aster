@@ -39,3 +39,34 @@ fail at template time instead of leaving a CrashLoopBackOff to diagnose.
 {{- if and .Values.server.allowProtectedMetadata (not .Values.server.simMode) }}
 {{- fail "server.allowProtectedMetadata requires server.simMode: the server refuses the metadata policy without the simulation switch" }}
 {{- end }}
+{{- if hasKey .Values.server "managedAccess" }}
+{{- $access := .Values.server.managedAccess }}
+{{- if or (not $access) (ne (sha256sum $access.policyJson) $access.sha256) }}
+{{- fail "managed access requires a policy and its exact SHA-256" }}
+{{- end }}
+{{- $policy := fromJson $access.policyJson }}
+{{- include "aster.policyFields" (list $policy (dict "version" "float64" "revision" "string" "groups" "map" "models" "map")) }}
+{{- if ne (toString $policy.version) "1" }}{{ fail "invalid managed policy version" }}{{ end }}
+{{- range $policy.groups }}
+{{- include "aster.policyFields" (list . (dict "profile" "string" "catalogs" "slice" "compute" "slice" "ai" "slice")) }}
+{{- range .catalogs }}
+{{- if not (kindIs "string" .) }}{{ fail "invalid managed catalog" }}{{ end }}
+{{- end }}
+{{- range .compute }}
+{{- include "aster.policyFields" (list . (dict "catalog" "string" "engine" "string")) }}
+{{- end }}
+{{- range .ai }}
+{{- include "aster.policyFields" (list . (dict "model" "string" "action" "string")) }}
+{{- end }}
+{{- end }}
+{{- range $policy.models }}
+{{- include "aster.policyFields" (list . (dict "model" "string" "base_url" "string" "token_env" "string")) }}
+{{- if not (regexMatch "^https://[^/?#@]+(/v1)?$" .base_url) }}{{ fail "invalid managed model origin" }}{{ end }}
+{{- end }}
+{{- if or (ne .Values.server.identity.kind "oidc") (not .Values.server.identity.issuer) (not .Values.server.identity.userUuidClaim) }}
+{{- fail "managed access requires OIDC and a signed user UUID claim" }}
+{{- end }}
+{{- if or .Values.server.sharedModels.enabled .Values.server.simMode .Values.server.grants }}
+{{- fail "managed access cannot use the legacy registry, simulation or legacy grants" }}
+{{- end }}
+{{- end }}

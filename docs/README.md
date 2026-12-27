@@ -23,6 +23,7 @@ explain the current product and its development workflow.
 | Save and recover notebooks | [Notebooks and Git](notebooks-and-git.md) |
 | Register helpers and use notebook chat | [AI assistance](ai.md) |
 | Connect an MCP client, run or edit an approved cell | [Local MCP server](ai.md#local-mcp-server) |
+| Generate group grants and deploy the pinned policy | [Terraform-managed access](deploy.md#terraform-managed-access) |
 | Run Compose, minikube or Helm | [Deployment](deploy.md) |
 | Try the isolated benchmark notebook demo | [Real notebooks, TPC-H/TPC-DS catalogs, access and receipts](plans/odcs-ai-catalog-rv.md#r24-delivered-real-benchmark-notebooks-2026-10-09) |
 | Back up, upgrade or troubleshoot | [Operations](operations.md) |

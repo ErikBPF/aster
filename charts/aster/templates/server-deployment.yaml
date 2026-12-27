@@ -108,8 +108,39 @@ spec:
             - name: ASTER_CATALOG_ASSETS_DIR
               value: {{ .Values.server.catalogAssetsDir | quote }}
             {{- end }}
+            {{- with .Values.server.managedAccess }}
+            - name: ASTER_ACCESS_POLICY_FILE
+              value: /etc/aster/access/policy.json
+            - name: ASTER_ACCESS_POLICY_SHA256
+              value: {{ .sha256 | quote }}
+            - name: ASTER_AUTHENTIK_API_ORIGIN
+              value: {{ .authentikApiOrigin | quote }}
+            {{- with .editorGroupUuid }}
+            - name: ASTER_AUTHENTIK_EDITOR_GROUP_UUID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- $secret := .secretName }}
+            {{- $keys := list "ASTER_AUTHENTIK_READ_TOKEN" }}
+            {{- with .personalModelActiveKey }}
+            - name: ASTER_PERSONAL_MODEL_ACTIVE_KEY
+              value: {{ . | quote }}
+            {{- $keys = append $keys "ASTER_PERSONAL_MODEL_KEYS" }}
+            {{- end }}
+            {{- range (fromJson .policyJson).models }}
+            {{- if not (regexMatch "^ASTER_AI_TOKEN_[A-Z0-9_]+$" .token_env) }}{{ fail "invalid model token reference" }}{{ end }}
+            {{- $keys = append $keys .token_env }}
+            {{- end }}
+            {{- range uniq $keys }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ . }}
+            {{- end }}
+            {{- else }}
             - name: ASTER_GRANTS
               value: {{ .Values.server.grants | quote }}
+            {{- end }}
             - name: ASTER_ENGINES
               value: {{ include "aster.engines" . }}
             - name: ASTER_CATALOGS
@@ -214,6 +245,18 @@ spec:
               mountPath: /etc/aster/workspaces
               readOnly: true
             {{- end }}
+            {{- if .Values.server.managedAccess }}
+            - name: access-policy
+              mountPath: /etc/aster/access
+              readOnly: true
+            {{- end }}
+            {{- range $index, $engine := .Values.engines }}
+            {{- if $engine.passthroughCaConfigMap }}
+            - name: trino-{{ $index }}
+              mountPath: /etc/aster/trino-{{ $index }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
             - name: notebooks
               mountPath: {{ .Values.server.notebookDir }}
             - name: contracts
@@ -224,6 +267,18 @@ spec:
               mountPath: {{ .Values.server.catalogAssetsDir }}
             {{- end }}
       volumes:
+        {{- with .Values.server.managedAccess }}
+        - name: access-policy
+          configMap:
+            name: {{ $.Release.Name }}-access-{{ .sha256 }}
+        {{- end }}
+        {{- range $index, $engine := .Values.engines }}
+        {{- if $engine.passthroughCaConfigMap }}
+        - name: trino-{{ $index }}
+          configMap:
+            name: {{ $engine.passthroughCaConfigMap | quote }}
+        {{- end }}
+        {{- end }}
         {{- if .Values.server.workspaces.enabled }}
         - name: workspace-temporary
           emptyDir:

@@ -144,6 +144,11 @@
             "type": "string",
             "pattern": "^https?://"
           },
+          "passthroughCaConfigMap": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Trino only. The named ConfigMap supplies ca.crt for HTTPS user-token passthrough."
+          },
           "routingGroup": {
             "type": "string"
           }
@@ -217,6 +222,19 @@
         },
         "otlpEndpoint": {
           "type": "string"
+        },
+        "managedAccess": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["policyJson", "sha256", "authentikApiOrigin", "secretName"],
+          "properties": {
+            "policyJson": { "type": "string", "minLength": 1, "maxLength": 1048576 },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "authentikApiOrigin": { "type": "string", "pattern": "^https://[^/@?#]+/?$" },
+            "secretName": { "type": "string", "minLength": 1 },
+            "editorGroupUuid": { "type": "string", "minLength": 1 },
+            "personalModelActiveKey": { "type": "string", "minLength": 1 }
+          }
         },
         "workspaces": {
           "type": "object",

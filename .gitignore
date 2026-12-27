@@ -18,3 +18,11 @@ charts/**/charts/
 dist/
 /worktrees/
 __pycache__/
+
+# Terraform and OpenTofu working files can contain deployment inputs.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan

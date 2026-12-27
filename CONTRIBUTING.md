@@ -19,7 +19,7 @@ just bdd              # run the inventory and both strict Cucumber suites
 just features         # checks each *.feature has a Feature and Scenario
 just repo-check       # binding for features/repo-setup.feature
 just providers-check  # ports, providers and selection sites match the matrix
-just ci               # fmt + clippy + tests + feature shape + repo + providers
+just ci               # includes chart lint and the managed deployment fixture
 ```
 
 Optional `just remote-*` recipes require `ASTER_BUILD_HOST`; there is no
