@@ -33,3 +33,8 @@ async fn published_views() {
 async fn lineage_anchors_only_direct_table_edges() {
     quality::lineage_anchors_only_direct_table_edges().await;
 }
+
+#[tokio::test]
+async fn polaris_declared_lineage() {
+    quality::polaris_declared_lineage().await;
+}

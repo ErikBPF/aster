@@ -129,7 +129,13 @@ pub trait QueryEngine: Send + Sync {
     async fn health(&self) -> Health;
     async fn execute(&self, request: QueryRequest) -> Result<QueryResult>;
     /// Preview is opt-in and must bound the scan independently of the returned row limit.
-    fn supports_preview(&self, _policy: crate::BindingPolicy, _table: &crate::TableRef) -> bool {
+    /// A simulation fixture has no compiled contract and requires explicit adapter support.
+    fn supports_preview(
+        &self,
+        _policy: crate::BindingPolicy,
+        _descriptor: &crate::TableDescriptor,
+        _simulation_fixture: bool,
+    ) -> bool {
         false
     }
     async fn execute_preview(

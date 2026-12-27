@@ -2201,7 +2201,7 @@ async fn catalog_detail(
         "kind": catalog.kind(),
         "health": catalog.health().await,
     });
-    let mut selected_table = None;
+    let mut selected_descriptor = None;
     if let Some(segments) = namespace_segments.as_deref() {
         details["namespace"] = serde_json::json!(segments.join("."));
         let tables =
@@ -2217,7 +2217,7 @@ async fn catalog_detail(
                 .iter()
                 .find(|entry| entry.table.name == table_name)
                 .ok_or_else(|| CoreError::NotFound("unknown table".into()))?;
-            selected_table = Some(descriptor.table.clone());
+            selected_descriptor = Some(descriptor.clone());
             details["table"] = serde_json::json!(descriptor.table.name);
             details["format"] = serde_json::json!(descriptor.format);
             details["baseLocation"] = serde_json::json!(descriptor.base_location);
@@ -2235,16 +2235,15 @@ async fn catalog_detail(
         }
     }
 
-    let contract = if let Some(table) = selected_table
-        .as_ref()
-        .filter(|_| state.compiled_contracts.is_some())
-    {
-        let current = current_identity::current_principal(&state, &headers, false).await?;
-        catalog_analysis::contract(&state, &current, &query.catalog, table, &details["columns"])
-            .await
-    } else {
-        None
-    };
+    let selected_table = selected_descriptor.as_ref().map(|d| &d.table);
+    let contract =
+        if let Some(table) = selected_table.filter(|_| state.compiled_contracts.is_some()) {
+            let current = current_identity::current_principal(&state, &headers, false).await?;
+            catalog_analysis::contract(&state, &current, &query.catalog, table, &details["columns"])
+                .await
+        } else {
+            None
+        };
     let projection = contract
         .as_ref()
         .map(catalog_analysis::projection)
@@ -2271,7 +2270,6 @@ async fn catalog_detail(
             None => Health::Unavailable,
         };
         let draft = selected_table
-            .as_ref()
             .filter(|table| {
                 granted
                     && catalog.authoritative_inventory()
@@ -2296,15 +2294,13 @@ async fn catalog_detail(
             "health": health,
         }));
     }
-    if let Some((binding, _)) = selected_table
+    if let Some((binding, _)) = selected_descriptor
         .as_ref()
-        .and_then(|table| catalog_analysis::preview_engine(&state, &query.catalog, table))
+        .and_then(|descriptor| catalog_analysis::preview_engine(&state, &query.catalog, descriptor))
     {
         if engines
             .iter()
             .any(|entry| entry["id"] == binding.engine && entry["draftSql"].is_string())
-            && (state.compiled_contracts.is_some()
-                || binding.policy == aster_core::BindingPolicy::Unprotected)
         {
             details["previewEngine"] = serde_json::json!(binding.engine);
         }

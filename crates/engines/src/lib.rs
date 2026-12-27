@@ -324,11 +324,13 @@ impl QueryEngine for TrinoEngine {
     fn supports_preview(
         &self,
         policy: aster_core::BindingPolicy,
-        table: &aster_core::TableRef,
+        descriptor: &aster_core::TableDescriptor,
+        simulation_fixture: bool,
     ) -> bool {
-        self.delegation.is_some()
+        !simulation_fixture
+            && self.delegation.is_some()
             && policy == aster_core::BindingPolicy::Protected
-            && table.namespace_segments.len() == 1
+            && descriptor.table.namespace_segments.len() == 1
     }
 
     async fn execute_preview(
@@ -759,6 +761,7 @@ impl StarRocksEngine {
         request: QueryRequest,
         credential: Option<&aster_core::EngineCredential>,
         bearer: Option<&str>,
+        preview: bool,
     ) -> Result<QueryResult> {
         let catalog = request
             .catalog
@@ -773,11 +776,18 @@ impl StarRocksEngine {
         } else {
             format!("{sql};")
         };
-        let mut builder = self
-            .client
-            .post(url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&serde_json::json!({ "query": sql }));
+        let mut payload = serde_json::json!({ "query": sql });
+        if preview {
+            // The lake limit applies to Iceberg partitions, independent of LIMIT.
+            payload["sessionVariables"] = serde_json::json!({
+                "query_timeout": "5",
+                "scan_lake_partition_num_limit": "8",
+            });
+        }
+        let mut builder = self.client.post(url).json(&payload);
+        if preview {
+            builder = builder.timeout(Duration::from_secs(5));
+        }
         if let Some(token) = bearer {
             let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
                 .map_err(|_| CoreError::Unauthorized("StarRocks credential unavailable".into()))?;
@@ -806,7 +816,7 @@ impl StarRocksEngine {
             return Err(starrocks_http_error(status.as_u16(), &body));
         }
         let max_rows = request.max_rows.unwrap_or(1000);
-        read_starrocks_ndjson(response, max_rows).await
+        read_starrocks_ndjson(response, max_rows, preview).await
     }
 }
 
@@ -927,6 +937,7 @@ impl StarrocksLines {
 async fn read_starrocks_ndjson(
     response: reqwest::Response,
     max_rows: usize,
+    preview: bool,
 ) -> Result<QueryResult> {
     use futures::StreamExt;
 
@@ -940,6 +951,9 @@ async fn read_starrocks_ndjson(
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| CoreError::Engine("invalid StarRocks response".into()))?;
         received += chunk.len();
+        if preview && received > 1024 * 1024 {
+            return Err(CoreError::Engine("preview too large".into()));
+        }
         if received > STARROCKS_MAX_RESPONSE_BYTES {
             truncated = true;
             break;
@@ -1033,7 +1047,7 @@ impl QueryEngine for StarRocksEngine {
     }
 
     async fn execute(&self, request: QueryRequest) -> Result<QueryResult> {
-        self.execute_with(request, self.credential.as_ref(), None)
+        self.execute_with(request, self.credential.as_ref(), None, false)
             .await
     }
 
@@ -1042,15 +1056,45 @@ impl QueryEngine for StarRocksEngine {
         request: QueryRequest,
         identity: &EngineIdentity,
     ) -> Result<QueryResult> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs() as i64)
-            .unwrap_or_default();
-        let token = identity.valid_token(now).ok_or_else(|| {
-            CoreError::Unauthorized("verified StarRocks credential is missing or expired".into())
-        })?;
-        self.execute_with(request, None, Some(token)).await
+        self.execute_with(request, None, Some(starrocks_token(identity)?), false)
+            .await
     }
+
+    fn supports_preview(
+        &self,
+        policy: aster_core::BindingPolicy,
+        descriptor: &aster_core::TableDescriptor,
+        _simulation_fixture: bool,
+    ) -> bool {
+        policy == aster_core::BindingPolicy::Protected
+            && descriptor.format.as_deref() == Some("iceberg")
+            && descriptor.table.namespace_segments.len() == 1
+    }
+
+    async fn execute_preview(
+        &self,
+        mut request: QueryRequest,
+        identity: Option<&EngineIdentity>,
+    ) -> Result<QueryResult> {
+        let identity =
+            identity.ok_or_else(|| CoreError::Unauthorized("verified identity required".into()))?;
+        request.max_rows = Some(request.max_rows.unwrap_or(50).min(50));
+        self.execute_with(request, None, Some(starrocks_token(identity)?), true)
+            .await
+    }
+}
+
+fn starrocks_token(identity: &EngineIdentity) -> Result<&str> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or_default();
+    identity
+        .valid_token(now)
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| {
+            CoreError::Unauthorized("verified StarRocks credential is missing or expired".into())
+        })
 }
 
 /// Canned rows for local UI work and for the Keycloak/eval stack, so the shell
@@ -1081,11 +1125,12 @@ impl QueryEngine for MockEngine {
     fn supports_preview(
         &self,
         policy: aster_core::BindingPolicy,
-        table: &aster_core::TableRef,
+        descriptor: &aster_core::TableDescriptor,
+        _simulation_fixture: bool,
     ) -> bool {
         policy == aster_core::BindingPolicy::Unprotected
-            && table.namespace_segments == ["aster_demo"]
-            && table.name == "orders"
+            && descriptor.table.namespace_segments == ["aster_demo"]
+            && descriptor.table.name == "orders"
     }
 
     async fn execute_preview(
@@ -1247,20 +1292,24 @@ mod tests {
             },
             reqwest::Client::builder().no_proxy().build().unwrap(),
         ));
-        let table = aster_core::TableRef {
-            namespace: "aster_demo".into(),
-            namespace_segments: vec!["aster_demo".into()],
-            name: "orders".into(),
+        use aster_core::BindingPolicy;
+        let mut descriptor = aster_core::TableDescriptor {
+            table: aster_core::TableRef {
+                namespace: "aster_demo".into(),
+                namespace_segments: vec!["aster_demo".into()],
+                name: "orders".into(),
+            },
+            schema_available: true,
+            format: None,
+            base_location: None,
         };
-        assert!(!trino.supports_preview(aster_core::BindingPolicy::Unprotected, &table));
+        assert!(!trino.supports_preview(BindingPolicy::Unprotected, &descriptor, false));
         let mock = MockEngine::new("demo", "demo", None);
-        assert!(mock.supports_preview(aster_core::BindingPolicy::Unprotected, &table));
-        assert!(trino.supports_preview(aster_core::BindingPolicy::Protected, &table));
-        let nested = aster_core::TableRef {
-            namespace_segments: vec!["nested".into(), "schema".into()],
-            ..table
-        };
-        assert!(!trino.supports_preview(aster_core::BindingPolicy::Protected, &nested));
+        assert!(mock.supports_preview(BindingPolicy::Unprotected, &descriptor, false));
+        assert!(trino.supports_preview(BindingPolicy::Protected, &descriptor, false));
+        assert!(!trino.supports_preview(BindingPolicy::Protected, &descriptor, true));
+        descriptor.table.namespace_segments.push("nested".into());
+        assert!(!trino.supports_preview(BindingPolicy::Protected, &descriptor, false));
         let request = QueryRequest {
             sql: "SELECT 1".into(),
             catalog: None,
@@ -1297,6 +1346,106 @@ mod tests {
             .execute_preview(request, Some(&identity))
             .await
             .unwrap();
+        backend.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn starrocks_preview_bounds() {
+        use aster_core::{BindingPolicy, EngineToken, TableRef};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut engine = StarRocksEngine::new(
+            "fixture",
+            format!("http://{}", listener.local_addr().unwrap()),
+            None,
+            None,
+        )
+        .unwrap();
+        engine.client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mut descriptor = aster_core::TableDescriptor {
+            table: TableRef {
+                namespace: "sales".into(),
+                namespace_segments: vec!["sales".into()],
+                name: "orders".into(),
+            },
+            schema_available: true,
+            format: None,
+            base_location: None,
+        };
+        assert!(!engine.supports_preview(BindingPolicy::Protected, &descriptor, false));
+        descriptor.format = Some("iceberg".into());
+        assert!(engine.supports_preview(BindingPolicy::Protected, &descriptor, false));
+        assert!(engine.supports_preview(BindingPolicy::Protected, &descriptor, true));
+        assert!(!engine.supports_preview(BindingPolicy::Unprotected, &descriptor, false));
+        descriptor.table.namespace_segments.push("nested".into());
+        assert!(!engine.supports_preview(BindingPolicy::Protected, &descriptor, false));
+
+        let request = QueryRequest {
+            sql: "SELECT id FROM polaris.sales.orders LIMIT 51".into(),
+            catalog: Some("polaris".into()),
+            schema: None,
+            max_rows: None,
+        };
+        let mut caller = EngineIdentity {
+            subject: "alice".into(),
+            token: Some(EngineToken {
+                value: "fixture".into(),
+                expires_at: 0,
+            }),
+        };
+        for identity in [None, Some(&caller)] {
+            assert!(matches!(
+                engine.execute_preview(request.clone(), identity).await,
+                Err(CoreError::Unauthorized(_))
+            ));
+        }
+        caller.token.as_mut().unwrap().expires_at = i64::MAX;
+        let backend = tokio::spawn(async move {
+            for body in [
+                "{\"data\":[1]}\n".repeat(51),
+                format!("{{\"data\":[\"{}\"]}}\n", "x".repeat(1024 * 1024)),
+            ] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut header = String::new();
+                while !header.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                }
+                assert!(header.starts_with("POST /api/v1/catalogs/polaris/sql "));
+                assert!(header
+                    .to_lowercase()
+                    .contains("authorization: bearer fixture\r\n"));
+                let len = header
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: ")?.parse().ok())
+                    .unwrap();
+                let mut payload = vec![0; len];
+                reader.read_exact(&mut payload).await.unwrap();
+                let json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                assert_eq!(json["sessionVariables"]["query_timeout"], "5");
+                assert_eq!(
+                    json["sessionVariables"]["scan_lake_partition_num_limit"],
+                    "8"
+                );
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = reader.get_mut().write_all(reply.as_bytes()).await;
+            }
+        });
+        let sample = engine
+            .execute_preview(request.clone(), Some(&caller))
+            .await
+            .unwrap();
+        assert_eq!(sample.rows.len(), 50);
+        assert!(sample.truncated);
+        assert!(matches!(
+            engine.execute_preview(request, Some(&caller)).await,
+            Err(CoreError::Engine(message)) if message == "preview too large"
+        ));
         backend.await.unwrap();
     }
 

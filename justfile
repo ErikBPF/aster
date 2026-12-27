@@ -80,7 +80,7 @@ bdd-explore: bdd-map
 
 # Exercise module rules and cross-module journeys without CLI tag filters.
 bdd:
-    bash tests/check-bdd.sh cargo test --workspace --test behavior_map --test features --test contracts --test catalog_quality --test conversations --test odcs_resolution --lib
+    bash tests/check-bdd.sh cargo test --workspace --test behavior_map --test features --test contracts --test catalog_quality --test protected_catalog --test conversations --test odcs_resolution --lib
 
 # Completion requires binding every case, including the legacy inventory.
 bdd-complete:
@@ -1227,3 +1227,37 @@ mcp-test:
 [positional-arguments]
 mcp *args:
     @python3 tools/aster_mcp.py "$@"
+
+# Optional CPU-only inference in a separate disposable network, after getting-started.
+sim-ai:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    engine={{quote(container_engine)}}
+    "$engine" image inspect aster-server:local >/dev/null || {
+        echo 'Run just getting-started first to build aster-server:local.' >&2
+        exit 1
+    }
+    model=$("$engine" run -d --cpus=2 --memory=3g -e OLLAMA_HOST=127.0.0.1:7778 \
+        -e OLLAMA_NUM_PARALLEL=1 docker.io/ollama/ollama@sha256:e9bc8a42cd42adeb2b53c7d8d0da89044b8f70e4a77980a6cf8093d0f61a96d0 serve)
+    server=""
+    cleanup() {
+        if [ -n "$server" ]; then "$engine" rm -fv "$server" >/dev/null || echo "Server cleanup failed" >&2; fi
+        "$engine" rm -fv "$model" >/dev/null
+    }
+    trap cleanup EXIT
+    for _ in $(seq 1 30); do
+        if "$engine" exec "$model" ollama list >/dev/null 2>&1; then break; fi
+        sleep 1
+    done
+    "$engine" exec "$model" ollama pull qwen2.5-coder:0.5b
+    # Keep dev identity on loopback. The engine is used only for SQL dialect guidance.
+    server=$("$engine" run -d --network="container:$model" \
+        -e ASTER_BIND=127.0.0.1:8080 -e ASTER_METRICS_BIND=127.0.0.1:9090 \
+        -e ASTER_MOCK_ASSISTANT=1 -e ASTER_SIM_MODE=1 -e ASTER_ALLOW_PROTECTED_METADATA=1 \
+        -e ASTER_NOTEBOOK_DIR=/data/notebooks -e ASTER_GRANTS=alice:starrocks \
+        -e 'ASTER_ENGINES=starrocks;starrocks;https://127.0.0.1:8030' \
+        -e 'ASTER_CATALOGS=polaris;mock;local' -e 'ASTER_CATALOG_BINDINGS=polaris;starrocks;polaris;protected' \
+        aster-server:local)
+    "$engine" run --rm -i --network="container:$model" \
+        docker.io/library/python@sha256:8f4d8ec8d5b2dfa4e337d6d8daf296a1f71203635ba2a1986873e3f617ec8391 \
+        python - <tests/sim-ai.py

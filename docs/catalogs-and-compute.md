@@ -321,19 +321,54 @@ configured local manifests and application routing are not completed proof.
 
 Choose a table, then **Preview** and **Load sample**. Opening the table
 does not execute SQL. A supported preview requests at most 50 rows from
-one unambiguous engine binding. Protected Trino requires a verified identity,
-one schema segment and current contract admission. The server selects
-explicitly mapped columns and checks the document digest. Trino preview
-sets a 64 MB scan limit, a five-second query deadline and a 1 MiB cumulative
-response budget. Provider support for these limits is required. The local
-mock adapter also supports synthetic orders. Preview does not attach rows
-to a notebook or assistant conversation.
+one unambiguous engine binding. A catalog with multiple engines, or multiple
+catalogs sharing the same native target on an engine, cannot be previewed.
+Preview does not attach rows to a notebook or assistant conversation.
 
-**Lineage** shows direct upstream and downstream tables reported by
-OpenMetadata. Every displayed neighbor must also be visible in the catalog.
-An unavailable provider is different from a successful lookup with no visible
-edges. Observation time records when Aster checked the graph. It does not
-date the source transformation. Relationships alone do not prove data flow.
+**StarRocks with Polaris** reads the selected Iceberg table using the
+signed-in user's delegated credential. Aster sends a fully qualified query
+with an explicit projection and requests one extra row to detect truncation.
+The [HTTP SQL request](https://docs.starrocks.io/docs/sql-reference/http_sql_api/)
+sets a five-second timeout and an [eight-partition scan limit](https://docs.starrocks.io/docs/sql-reference/System_variable/#scan_lake_partition_num_limit).
+The partition limit does not cap bytes scanned within a partition. Aster
+also caps response data at 1 MiB. A backend that rejects these session
+variables cannot supply the sample.
+
+**Protected previews** require one schema segment, a verified session and
+current contract admission. Aster checks the document digest and selects
+explicitly mapped columns. The getting-started simulation has no compiled
+registry. With both simulation flags enabled and no managed policy, only
+`polaris.sales.orders` on StarRocks can use the observed columns instead.
+Its engine grant and delegated credential are still required.
+
+**Trino** uses a 64 MB scan limit, a five-second deadline and a 1 MiB
+cumulative response budget. The mock adapter supplies synthetic orders.
+
+**Lineage** shows direct upstream and downstream tables visible to the
+caller. OpenMetadata supplies recorded edges. A successful graph lookup can
+have zero visible edges. Observation time records when Aster checked the graph.
+
+For Polaris, set `ASTER_POLARIS_LINEAGE` on the server to a JSON array of
+transformations declared by the ingestion operator. For example, the
+[simulation seed](../examples/starrocks-authentik-polaris/k8s/tpch.yaml)
+creates a summary grouped by order status. Its declaration is:
+
+```json
+[{
+  "catalog": "polaris",
+  "from": {"namespace": ["sales"], "table": "orders"},
+  "to": {"namespace": ["sales"], "table": "orders_by_status"},
+  "columns": [{"from": "orderstatus", "to": "orderstatus"}]
+}]
+```
+
+The UI labels these links **Declared lineage**. They describe the intended
+transformation and cannot prove execution or freshness. Each edge stays
+within one catalog and uses single-segment namespaces. Column links are
+optional, point from source to output and require both fields in current
+schemas. Compiled contract mode omits column links. Aster limits the input
+to 64 KiB and reports lineage unavailable when no declaration is visible
+or the selected table has more than 16 direct peers.
 
 **Open in notebook** creates a saved notebook with an unexecuted draft
 on compatible targets. Review the proposed engine and SQL. Where there is

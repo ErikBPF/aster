@@ -80,10 +80,24 @@ pub struct SemanticView {
     pub segments: Vec<SemanticMember>,
 }
 
-/// Direct provider-reported dependencies. None means no evidence is available.
+/// Column links always point from source to output, even on an upstream edge.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnLineage {
+    pub from: String,
+    pub to: String,
+}
+
+pub struct LineagePeer {
+    pub table: TableRef,
+    pub columns: Vec<ColumnLineage>,
+}
+
+/// Direct dependencies. Operator declarations are distinct from provider observations.
 pub struct TableLineage {
-    pub upstream: Vec<TableRef>,
-    pub downstream: Vec<TableRef>,
+    pub declared: bool,
+    pub upstream: Vec<LineagePeer>,
+    pub downstream: Vec<LineagePeer>,
 }
 
 /// A catalog and its authorization decisions. Polaris is the first

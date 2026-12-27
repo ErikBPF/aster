@@ -5,12 +5,14 @@
 
 use std::{collections::HashSet, sync::Arc};
 
+use aster_core::catalog::{LineagePeer, TableLineage};
 use aster_core::{
     Catalog, CatalogConfig, CatalogId, ColumnSchema, CoreError, Health, Namespace, Result,
     TableDescriptor, TableRef, TableSchema,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
+mod polaris_lineage;
 mod transport;
 mod trino;
 use transport::{invalid, next_token, Budget};
@@ -27,6 +29,7 @@ pub struct PolarisCatalog {
     token: Option<String>,
     credential: Option<String>,
     generic_tables_enabled: bool,
+    lineage: Vec<polaris_lineage::Edge>,
     /// A protected catalog holds no server credential: every browse uses the
     /// caller's provider token and refuses when it is absent.
     protected: bool,
@@ -78,6 +81,7 @@ impl PolarisCatalog {
             token: None,
             credential: None,
             generic_tables_enabled: false,
+            lineage: Vec::new(),
             protected: false,
         }
     }
@@ -671,6 +675,10 @@ impl Catalog for PolarisCatalog {
             .await
     }
 
+    async fn table_lineage(&self, table: &TableRef) -> Result<Option<TableLineage>> {
+        Ok(polaris_lineage::direct(&self.lineage, table))
+    }
+
     async fn table_schema(&self, table: &TableRef) -> Result<TableSchema> {
         self.schema_with(table, &mut Budget::default()).await
     }
@@ -1168,7 +1176,7 @@ impl Catalog for OpenMetadataCatalog {
                 return Err(invalid("duplicate lineage ID"));
             }
         }
-        let peers = |key: &str, anchor: &str, peer: &str| -> Result<Vec<TableRef>> {
+        let peers = |key: &str, anchor: &str, peer: &str| -> Result<Vec<LineagePeer>> {
             let edges = graph[key]
                 .as_array()
                 .ok_or_else(|| invalid("lineage edges"))?;
@@ -1195,15 +1203,19 @@ impl Catalog for OpenMetadataCatalog {
                     .as_str()
                     .and_then(|fqn| fqn.strip_suffix(&format!(".{name}")))
                     .ok_or_else(|| invalid("lineage namespace"))?;
-                result.push(TableRef {
-                    name: name.into(),
-                    namespace: namespace.into(),
-                    namespace_segments: vec![namespace.into()],
+                result.push(LineagePeer {
+                    table: TableRef {
+                        name: name.into(),
+                        namespace: namespace.into(),
+                        namespace_segments: vec![namespace.into()],
+                    },
+                    columns: Vec::new(),
                 });
             }
             Ok(result)
         };
-        Ok(Some(aster_core::catalog::TableLineage {
+        Ok(Some(TableLineage {
+            declared: false,
             upstream: peers("upstreamEdges", "toEntity", "fromEntity")?,
             downstream: peers("downstreamEdges", "fromEntity", "toEntity")?,
         }))
@@ -1548,16 +1560,18 @@ pub fn catalog_from_config(config: &CatalogConfig) -> Result<Arc<dyn Catalog>> {
     }
     let catalog: Arc<dyn Catalog> = match config.kind.as_str() {
         "trino" => Arc::new(trino::TrinoCatalog::from_config(config)?),
-        "polaris" => Arc::new(
-            PolarisCatalog::new(
+        "polaris" => {
+            let mut catalog = PolarisCatalog::new(
                 &config.id,
                 &config.endpoint,
                 config.catalog.clone().unwrap_or_else(|| "default".into()),
             )
             .with_token(config.token.clone())
             .with_credential(config.credential.clone())
-            .with_protected(config.protected),
-        ),
+            .with_protected(config.protected);
+            catalog.lineage = polaris_lineage::configured(&config.id)?;
+            Arc::new(catalog)
+        }
         "nessie" => Arc::new(NessieCatalog::new(&config.id, &config.endpoint)),
         "unity" => Arc::new(UnityCatalog::new(&config.id, &config.endpoint)),
         // A semantic layer browsed read-only; `catalog` carries the base path.

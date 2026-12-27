@@ -110,7 +110,7 @@ Authentik setup and browser gate on top.
 | [Aster](../examples/starrocks-authentik-polaris/k8s/aster.yaml) | `aster` | Server with PostgreSQL metadata and Valkey session state; protected StarRocks binding |
 | [StarRocks](../examples/starrocks-authentik-polaris/k8s/starrocks.yaml) | `starrocks` | Single-node FE/BE query engine over its HTTP SQL API; JWT security integration validates the Authentik token |
 | [Polaris + RustFS](../examples/starrocks-authentik-polaris/k8s/polaris.yaml) | `polaris` | Iceberg REST catalog and S3-compatible storage for `polaris.sales` |
-| [Trino + TPC-H seed](../examples/starrocks-authentik-polaris/k8s/tpch.yaml) | `trino` / `polaris` | Seed writer only; creates the eight TPC-H tables in `polaris.sales` |
+| [Trino + TPC-H seed](../examples/starrocks-authentik-polaris/k8s/tpch.yaml) | `trino` / `polaris` | Seed writer only; creates eight TPC-H tables and the derived `orders_by_status` table in `polaris.sales` |
 | [Catalog init](../examples/starrocks-authentik-polaris/k8s/catalog-init.yaml) | `starrocks` | Creates the StarRocks JWT integration and external `polaris` catalog, then switches it to JWT |
 
 The example is development-only: it contains inline credentials, an in-memory
@@ -204,18 +204,23 @@ This runs `tests/aster-sim-login.py` with the Playwright/Chromium packages from
 `devenv`. It starts its own temporary loopback forwards for the selected
 context and removes them on exit; if ports `8080` or `19000` are already in use
 (for example by `just sim-tunnel`), it fails before running the gate. It signs
-in to Authentik as Alice and posts the same StarRocks/Polaris query from the
-authenticated browser context. The first query must return `[[15000]]`.
+in to Authentik as Alice and counts orders with status F, O or P through
+StarRocks. This checks access to the order data before the five-second
+preview. An unfiltered count can use Iceberg metadata alone. The status
+count must return `[[15000]]`.
 
 ### Explore orders in a notebook
 
 The browser gate also drives this walkthrough. To repeat it yourself, run
 `just sim-tunnel`, sign in and open **Catalog → polaris → sales → orders**.
 
-1. Inspect the columns. This example delegates queries to StarRocks and browses
-   Polaris with the simulation's catalog credential. It has no authorized
-   preview adapter or lineage provider. A missing preview does not mean the
-   table is empty.
+1. Choose **Preview** and then **Load sample**. The simulation browses Polaris
+   with its catalog credential. StarRocks reads up to 50 rows using Alice's
+   delegated identity. The partial label means more rows exist. The sample
+   stays out of chat. Other simulation tables have no preview grant.
+   Choose **Lineage** to see how `orderstatus` feeds `sales.orders_by_status`.
+   This mapping is declared alongside the seeding query. It describes a
+   snapshot taken during setup, without automatic refresh or query history.
 2. Choose **Ask about this table**, enter a new notebook ID and create it.
    Review the question and the bounded SQL draft. Neither runs automatically.
    Close the assistant. The example does not require a model.
@@ -237,9 +242,28 @@ The browser gate also drives this walkthrough. To repeat it yourself, run
 The gate leaves a uniquely named `orders-*` notebook in the simulation's
 ephemeral storage. It uses Alice's browser session in a local [MCP
 process](ai.md#local-mcp-server) to check discovery, table metadata and the
-saved notebook summary without granting source or row access. Look for
-`Orders by status OK`, `MCP discovery OK` and `aster-sim-login OK`.
+saved notebook summary. Separate one-use MCP processes reformat the example
+cell, verify the chart metadata, and run that saved revision. The gate
+compares its three totals with the seeded aggregate. Look for
+`StarRocks preview OK`, `Polaris lineage OK`, `Orders by status OK`,
+`MCP discovery OK`, `MCP edit and saved query OK`, `Derived order totals OK`
+and `aster-sim-login OK`.
 The final screenshot is at `/tmp/aster-sim-ui.png` on the test host.
+
+### Optional local inference
+
+After `just getting-started`, run `just sim-ai` on the same host to check
+StarRocks SQL drafting with a real CPU model. It downloads Ollama, Python
+and `qwen2.5-coder:0.5b` (about 400 MB of weights) and starts a separate
+development Aster with a mock catalog. Only a synthetic request and dialect
+guidance go to the model. No ports are published and no SSO credentials,
+sample rows or saved notebooks are used. The check expects a count query
+for `polaris.sales.orders` and prints `Local AI draft OK` without executing
+the generated SQL. Model output can vary.
+
+The recipe removes its temporary containers and model storage. Container
+images remain cached. For a permanent model in the SSO notebook, use the
+[model registration and access controls](ai.md).
 
 ## Stop, reset and inspect
 

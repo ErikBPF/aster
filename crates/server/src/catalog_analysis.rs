@@ -1,6 +1,9 @@
 //! Table facets resolve an exact, currently visible object on every request.
 use crate::{catalog_inventory, AppState, QueryBody};
-use aster_core::{authorize, Action, CatalogId, CoreError, EngineId, Principal, Result, TableRef};
+use aster_core::{
+    authorize, Action, BindingPolicy, CatalogBindingConfig, CatalogId, CoreError, EngineId,
+    Principal, Result, TableRef,
+};
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
 
@@ -93,23 +96,64 @@ pub(crate) fn projection(contract: &Value) -> Vec<String> {
         .collect()
 }
 
+fn preview_binding<'a>(
+    bindings: &'a [CatalogBindingConfig],
+    id: &str,
+) -> Option<&'a CatalogBindingConfig> {
+    let mut candidates = bindings.iter().filter(|binding| binding.catalog == id);
+    let binding = candidates.next()?;
+    let alias = bindings.iter().any(|other| {
+        other.catalog != id
+            && other.engine == binding.engine
+            && other
+                .native_catalog
+                .eq_ignore_ascii_case(&binding.native_catalog)
+    });
+    (candidates.next().is_none() && !alias).then_some(binding)
+}
+
 pub(crate) fn preview_engine<'a>(
     state: &'a AppState,
     id: &str,
-    table: &TableRef,
+    descriptor: &aster_core::TableDescriptor,
 ) -> Option<(
-    &'a aster_core::CatalogBindingConfig,
+    &'a CatalogBindingConfig,
     std::sync::Arc<dyn aster_core::QueryEngine>,
 )> {
-    let mut targets = state
-        .config
-        .catalog_bindings
-        .iter()
-        .filter(|b| b.catalog == id)
-        .filter_map(|b| state.engines.get(&EngineId::new(&b.engine)).map(|e| (b, e)))
-        .filter(|(b, e)| e.supports_preview(b.policy, table));
-    let target = targets.next()?;
-    targets.next().is_none().then_some(target)
+    let binding = preview_binding(&state.config.catalog_bindings, id)?;
+    let engine = state.engines.get(&EngineId::new(&binding.engine))?;
+    // Only the seeded fixture can use observed columns without a compiled contract.
+    let simulation_fixture =
+        binding.policy == BindingPolicy::Protected && state.compiled_contracts.is_none();
+    if simulation_fixture
+        && !(state.access.is_none()
+            && crate::allow_protected_metadata()
+            && std::env::var("ASTER_SIM_MODE").as_deref() == Ok("1")
+            && id == "polaris"
+            && binding.native_catalog == "polaris"
+            && descriptor.table.namespace_segments == ["sales"]
+            && descriptor.table.name == "orders")
+    {
+        return None;
+    }
+    engine
+        .supports_preview(binding.policy, descriptor, simulation_fixture)
+        .then_some((binding, engine))
+}
+
+// A declared mapping cannot make a missing or unobservable field visible.
+async fn lineage_fields(
+    catalog: &dyn aster_core::Catalog,
+    table: &TableRef,
+    token: Option<&str>,
+) -> Result<std::collections::HashSet<String>> {
+    let schema = catalog.table_schema_as(table, token).await?;
+    if schema.table.name != table.name
+        || schema.table.namespace_segments != table.namespace_segments
+    {
+        return Err(denied());
+    }
+    Ok(schema.columns.into_iter().map(|field| field.name).collect())
 }
 
 pub(crate) async fn inspect(
@@ -148,12 +192,19 @@ pub(crate) async fn inspect(
         let mut visible = std::collections::HashMap::new();
         let mut result =
             json!({"status":"available","source":catalog.kind(),"observedAt":crate::now()});
+        if graph.declared {
+            result["provenance"] = json!("declared");
+        }
+        let token = crate::session_provider_token(state, headers).await;
+        let mut anchor_fields = None;
+        let mut has_visible_edge = false;
         for (key, nodes) in [
             ("upstream", graph.upstream),
             ("downstream", graph.downstream),
         ] {
             let mut peers = Vec::new();
-            for node in nodes {
+            for peer in nodes {
+                let node = peer.table;
                 let segments = node.namespace_segments;
                 if !allowed.iter().any(|ns| ns.segments == segments) {
                     continue;
@@ -167,14 +218,41 @@ pub(crate) async fn inspect(
                         catalog_inventory::tables(state, principal, headers, id, &segments).await?,
                     );
                 }
-                if visible[&segments]
-                    .iter()
-                    .any(|item| item.table.name == node.name)
+                let Some(neighbor) = visible[&segments].iter().find(|item| {
+                    item.table.name == node.name && item.table.namespace_segments == segments
+                }) else {
+                    continue;
+                };
+                let mut columns = peer.columns;
+                // Compiled inventory visibility alone does not grant field access.
+                if state.compiled_contracts.is_some()
+                    || !descriptor.schema_available
+                    || !neighbor.schema_available
                 {
-                    peers.push(json!({"namespaceSegments":segments,"namespace":crate::web::namespace_token(&segments)?,"table":node.name}));
+                    columns.clear();
+                } else if !columns.is_empty() {
+                    if anchor_fields.is_none() {
+                        anchor_fields =
+                            Some(lineage_fields(catalog.as_ref(), table, token.as_deref()).await?);
+                    }
+                    let anchor = anchor_fields.as_ref().ok_or_else(denied)?;
+                    let other =
+                        lineage_fields(catalog.as_ref(), &neighbor.table, token.as_deref()).await?;
+                    let (from, to) = if key == "upstream" {
+                        (&other, anchor)
+                    } else {
+                        (anchor, &other)
+                    };
+                    columns.retain(|c| from.contains(&c.from) && to.contains(&c.to));
                 }
+                peers.push(json!({"namespaceSegments":segments,"namespace":crate::web::namespace_token(&segments)?,"table":node.name,"columns":columns}));
             }
+            has_visible_edge |= !peers.is_empty();
             result[key] = json!(peers);
+        }
+        // An empty declaration would still reveal that a hidden relationship exists.
+        if graph.declared && !has_visible_edge {
+            return Ok(unavailable);
         }
         return Ok(result);
     }
@@ -187,7 +265,7 @@ pub(crate) async fn inspect(
     if caller.subject != principal.subject {
         return Err(denied());
     }
-    let Some((binding, engine)) = preview_engine(state, id, table) else {
+    let Some((binding, engine)) = preview_engine(state, id, &descriptor) else {
         return Ok(unavailable);
     };
     let refreshed;
@@ -196,9 +274,8 @@ pub(crate) async fn inspect(
             .await
             .map_err(|_| denied())?;
         &refreshed
-    } else if expected_digest.is_none() && binding.policy == aster_core::BindingPolicy::Unprotected
-    {
-        // The only unprotected preview adapter supplies canned local rows.
+    } else if expected_digest.is_none() {
+        // preview_engine allows only mock rows or the delegated simulation fixture here.
         &caller
     } else {
         return Ok(unavailable);
@@ -262,4 +339,31 @@ pub(crate) async fn inspect(
     Ok(
         json!({"status":"available","engine":binding.engine,"columns":sample.columns,"rows":sample.rows,"truncated":sample.truncated}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_binding_is_unambiguous() {
+        let binding = CatalogBindingConfig {
+            catalog: "lake".into(),
+            engine: "starrocks".into(),
+            native_catalog: "polaris".into(),
+            policy: BindingPolicy::Protected,
+        };
+        let mut bindings = vec![binding.clone()];
+        assert!(preview_binding(&bindings, "lake").is_some());
+        bindings.push(CatalogBindingConfig {
+            engine: "second".into(),
+            ..binding.clone()
+        });
+        assert!(preview_binding(&bindings, "lake").is_none());
+        bindings[1] = CatalogBindingConfig {
+            catalog: "alias".into(),
+            ..binding
+        };
+        assert!(preview_binding(&bindings, "lake").is_none());
+    }
 }

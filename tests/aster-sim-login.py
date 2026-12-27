@@ -2,6 +2,7 @@
 """Run the signed-in orders walkthrough against the local simulation stack."""
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -67,11 +68,22 @@ def analyze_orders(page):
 
     pane = page.locator(".detail-pane")
     button("Preview").click()
-    expect(pane).to_contain_text("Preview unavailable")
     expect(button("Preview")).to_be_focused()
+    expect(pane).to_contain_text("starrocks · up to 50 rows")
+    button("Load sample").click()
+    expect(pane).to_contain_text("starrocks · 50 rows · partial", timeout=15000)
+    expect(pane.locator("tbody tr")).to_have_count(50)
+    expect(pane.locator("thead")).to_contain_text("orderstatus")
+    other = page.request.post(ASTER + "/api/catalog/detail?catalog=polaris&namespace=sales&table=customer&facet=preview", data={})
+    assert other.status == 403 or (other.ok and other.json() == {"status": "unavailable"})
+    print("StarRocks preview OK")
     check_narrow_layout(page)
     button("Lineage").click()
-    expect(pane).to_contain_text("Lineage unavailable")
+    expect(pane).to_contain_text("Declared lineage")
+    expect(pane).to_contain_text("sales.orders_by_status")
+    expect(pane).to_contain_text("orderstatus → orderstatus")
+    check_narrow_layout(page)
+    print("Polaris lineage OK")
     button("Ask about this table").click()
     name = "orders-" + uuid.uuid4().hex[:8]
     page.get_by_label("New notebook ID").fill(name)
@@ -129,7 +141,29 @@ def analyze_orders(page):
         assert name in call("list_notebooks")
         summary = call("get_notebook", notebook=name)
         assert summary["cells"] == ["c1"] and "sql" not in summary
+        edges = call("get_lineage", **target, table="orders")
+        assert any(t["table"] == "orders_by_status" for t in edges["downstream"])
     print("MCP discovery OK")
+    revision, cell_id = summary["revision"], summary["cells"][0]
+    # Reformat only this walkthrough's query. The saved chart must survive the edit.
+    sql = notebook["cells"][0]["sql"].replace(" GROUP BY ", "\nGROUP BY ")
+    digest = hashlib.sha256(sql.encode()).hexdigest()
+    with mcp_client(ASTER, session, "--edit-cell", name, revision, cell_id, digest) as (call, tools):
+        edited = call("edit_cell", notebook=name, revision=revision, cell=cell_id, sql=sql)
+        assert edited["revision"] != revision
+    persisted = page.request.get(ASTER + "/api/notebooks/" + name).json()
+    assert persisted["cells"][0] == {**notebook["cells"][0], "sql": sql}
+    revision = edited["revision"]
+    with mcp_client(ASTER, session, "--run-cell", name, revision, cell_id) as (call, tools):
+        executed = call("run_cell", notebook=name, revision=revision, cell=cell_id)
+        assert executed["rows"] == rows
+    print("MCP edit and saved query OK")
+    derived = page.request.post(ASTER + "/api/query", data={
+        "engine": "starrocks", "catalog_context": "polaris", "schema": "sales",
+        "sql": "SELECT orderstatus, orders FROM polaris.sales.orders_by_status ORDER BY orderstatus",
+    }, timeout=60000)
+    assert derived.ok and derived.json()["rows"] == rows
+    print("Derived order totals OK")
 
 
 def main() -> int:
@@ -147,7 +181,8 @@ def main() -> int:
                 headers: {'content-type': 'application/json'},
                 body: JSON.stringify({
                   engine: 'starrocks',
-                  sql: 'SELECT COUNT(*) AS n FROM polaris.sales.orders'
+                  // A plain COUNT(*) can use Iceberg metadata without reading a data file.
+                  sql: "SELECT COUNT(*) AS n FROM polaris.sales.orders WHERE orderstatus IN ('F', 'O', 'P')"
                 })
               });
               return {status: r.status, body: await r.json()};
