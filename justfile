@@ -148,8 +148,8 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test team-browser-validation ai-registry-browser features repo-check providers-check local-stack-context-check getting-started-check chart-lint chart-sim-mode-check protected-catalog-chart-check docker-image-check
-    @echo "CI GREEN (fmt + clippy + tests + browser checks + features + repo + providers + local context + getting started + chart sim mode + protected catalog chart + docker image + chart)"
+ci: format-check lint test team-browser-validation ai-registry-browser features repo-check providers-check local-stack-context-check getting-started-check chart-lint managed-deployment-validation chart-sim-mode-check protected-catalog-chart-check docker-image-check
+    @echo "CI GREEN (fmt + clippy + tests + browser checks + features + repo + providers + local context + getting started + managed deployment + chart sim mode + protected catalog chart + docker image + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
 release-check: ci chart-package
@@ -1192,6 +1192,13 @@ notebook-ai-browser:
 mock-assistant-e2e:
     python3 tests/mock-assistant-test.py
     python3 tests/mock-assistant-e2e.py
+
+# Requires the chart dependencies fetched by chart-lint.
+managed-deployment-validation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --locked --workspace --bin aster-server
+    python3 tests/managed-deployment.py "${CARGO_TARGET_DIR:-target}/debug/aster-server"
 
 # Managed access gates must fail if a named test disappears or is ignored.
 access-admin-validation:

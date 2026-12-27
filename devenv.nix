@@ -28,12 +28,13 @@
     pkgs.git
     pkgs.gnutar
     pkgs.just
+    pkgs.opentofu
     pkgs.jq
     pkgs.curl
     pkgs.openssl
     pkgs.ripgrep
     pkgs.shellcheck
-    (pkgs.python3.withPackages (ps: [ ps.playwright ]))
+    (pkgs.python3.withPackages (ps: [ ps.playwright ps.pyyaml ]))
 
     # containers
     pkgs.podman

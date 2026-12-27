@@ -156,6 +156,89 @@ the personal keyring for encrypted user registrations. Managed mode ignores
 Sessions, notebook ownership, audit, preferences and conversations still use
 their configured stores.
 
+### Generate and install a policy
+
+The [Terraform module](../terraform/access-policy/main.tf) takes the `revision`,
+`groups` and `models` fields shown above. It adds version 1 and hashes the
+exact JSON string. A release root can use the following module call and
+pass the output as a values layer to its existing Helm release. Use a
+pinned Aster source revision and the matching published chart. The local
+path below assumes a release root at the Aster source root.
+
+```hcl
+# access.json is the example above, with real group UUIDs and destinations.
+locals {
+  reviewed = jsondecode(file("${path.module}/access.json"))
+}
+
+module "access" {
+  source = "./terraform/access-policy"
+  policy = {
+    revision = local.reviewed.revision
+    groups   = local.reviewed.groups
+    models   = local.reviewed.models
+  }
+}
+
+# In helm_release, keep the policy layer last.
+# values = [file("release.yaml"), jsonencode(module.access.helm_values)]
+```
+
+Merge with the following release settings. Supply endpoints and existing
+Secret names appropriate for the installation. Keep actual credentials
+out of Terraform, Helm values and the policy. Treat the policy and Helm
+release history as restricted operational configuration.
+
+```yaml
+server:
+  identity:
+    kind: oidc
+    issuer: https://id.example.invalid/application/o/aster/
+    clientId: aster
+    clientSecretSecretName: aster-oidc
+    redirectUri: https://aster.example.invalid/callback
+    userUuidClaim: aster_user_uuid
+  managedAccess:
+    authentikApiOrigin: https://id.example.invalid
+    editorGroupUuid: 00000000-0000-4000-8000-000000000003
+    secretName: aster-managed
+  catalogBindings: sales;east;sales;protected
+engines:
+  - id: east
+    kind: trino
+    endpoint: https://east.example.invalid
+    passthroughCaConfigMap: east-trust
+catalogs:
+  - id: sales
+    kind: polaris
+    endpoint: https://catalog.example.invalid
+    catalog: sales
+    protected: true
+```
+
+The OIDC Secret needs `oidc_client_secret`. The managed Secret needs
+`ASTER_AUTHENTIK_READ_TOKEN` and each model's named token key. To keep
+encrypted personal registrations available, set
+`server.managedAccess.personalModelActiveKey` to the active key ID and
+include `ASTER_PERSONAL_MODEL_KEYS` in that Secret. Keep the prior decryption
+keys. The `east-trust` ConfigMap supplies `ca.crt`. Grant passthrough only
+to trusted HTTPS Trino endpoints configured to accept the user's access
+token and enforce SQL policy. Verify both a permitted read and a denied
+fully qualified read at the engine.
+
+The chart uses a read-only immutable ConfigMap per digest. Changing the
+digest replaces the single server pod, so plan for a brief interruption.
+Keep the generated `policyJson` and `sha256` together. Do not reserialize
+the JSON or append a newline. A missing or stale pin fails rendering.
+Omitting the entire `server.managedAccess` section selects legacy mode.
+Roll forward with a compatible policy preserving revocations if recovery
+is needed. Confirm the active revision in Admin.
+
+Run `just chart-lint managed-deployment-validation` in the project shell.
+The check uses OpenTofu locally and Terraform in hosted CI. It plans
+without providers, renders Helm and starts the local server against
+fixture settings. No Kubernetes, Authentik or Trino instance is contacted.
+
 ## Identity and terminal client
 
 **Authentik is the ODCS catalog demo identity platform.** The older Compose

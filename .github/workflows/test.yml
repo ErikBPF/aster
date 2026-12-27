@@ -28,9 +28,8 @@ concurrency:
 jobs:
   checks:
     name: fmt + clippy + test
-    # A native GitHub-hosted runner: the workspace is plain Rust plus protoc and
-    # a Playwright Chromium for the S7 browser contract, so the job needs no
-    # scale set and no privileged image.
+    # The managed startup fixture uses Helm and temporary local files.
+    # No Kubernetes cluster or cloud credentials are required.
     runs-on: ubuntu-latest
     # Incremental compilation writes per-run scratch under target/debug that is
     # useless to a later run and large, so the cached tree stays lean without it.
@@ -56,7 +55,7 @@ jobs:
       # and the whole Test leg fails without them.
       - name: Install browser test dependencies
         run: |
-          python3 -m pip install --user --break-system-packages playwright
+          python3 -m pip install --user --break-system-packages playwright PyYAML
           python3 -m playwright install --with-deps chromium
 
       # Two caches, because they differ in size and in who may seed them.
@@ -121,8 +120,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       # The same three commands as `just ci`'s formatting, lint and test legs.
-      # The rest of the gate needs devenv (helm, kubeconform, a container
-      # engine), so it stays local.
+      # Checks requiring kubeconform or a container engine stay local.
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -133,6 +131,19 @@ jobs:
         run: |
           python3 tests/team-browser.py
           python3 tests/ai-registry-browser.py
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Managed deployment
+        run: |
+          helm repo add valkey https://valkey.io/valkey-helm/ --force-update
+          helm dependency build charts/aster
+          cargo build --locked --workspace --bin aster-server
+          TERRAFORM_BIN=terraform python3 tests/managed-deployment.py target/debug/aster-server
 
       # Saved regardless of the job outcome: a red gate must still seed the
       # cache, which is exactly the case the combined action cannot cover.

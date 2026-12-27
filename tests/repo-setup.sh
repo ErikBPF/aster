@@ -139,7 +139,9 @@ save_requires_default_branch() {
 for browser in team-browser ai-registry-browser; do
   check "CI runs the $browser handoff" step_contains "Browser checks" "python3 tests/$browser.py"
 done
-for recipe in team-browser-validation ai-registry-browser; do
+check "CI runs the deployment check with Terraform" \
+  step_contains "Managed deployment" "TERRAFORM_BIN=terraform python3 tests/managed-deployment.py"
+for recipe in team-browser-validation ai-registry-browser managed-deployment-validation; do
   check "the local gate runs $recipe" contains justfile "^ci: .* $recipe( |$)"
 done
 

@@ -126,6 +126,7 @@ fn behavior_map() {
         .lines()
         .collect();
     let mut contracts = Vec::new();
+    let mut tooling_tests = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut journeys = BTreeSet::new();
     let mut details = BTreeSet::new();
@@ -149,6 +150,7 @@ fn behavior_map() {
         } else {
             "repo"
         };
+        let tooling = path.starts_with("charts/") || path.starts_with("terraform/");
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
         let feature = Feature::parse_path(&file, Default::default())
             .unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -185,6 +187,11 @@ fn behavior_map() {
                     );
                     "postgres"
                 } else {
+                    let tests = if tooling {
+                        &mut tooling_tests
+                    } else {
+                        &mut rust_tests
+                    };
                     for scenario in &feature.scenarios {
                         let names: Vec<_> = scenario
                             .tags
@@ -201,13 +208,17 @@ fn behavior_map() {
                                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_'))
                         );
                         assert!(
-                            rust_tests
+                            tests
                                 .insert(test.to_string(), scenario.name.clone())
                                 .is_none(),
                             "duplicate binding {test}"
                         );
                     }
-                    "rust-bound"
+                    if tooling {
+                        "tooling-bound"
+                    } else {
+                        "rust-bound"
+                    }
                 }
             } else if tagged("journey") {
                 assert_eq!(owner, "server");
@@ -290,6 +301,9 @@ fn behavior_map() {
     index.push_str("\n## Required native tests\n\n");
     for (test, scenario) in rust_tests {
         writeln!(index, "- Rust test `{test}` for {scenario}").unwrap();
+    }
+    for (test, scenario) in tooling_tests {
+        writeln!(index, "- Tooling test `{test}` for {scenario}").unwrap();
     }
     let dest = root.join("docs/behavior-index.md");
     if std::env::var_os("ASTER_WRITE_BDD_INDEX").is_some() {

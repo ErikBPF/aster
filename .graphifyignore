@@ -1,2 +1,10 @@
 
 /worktrees/
+
+# Terraform and OpenTofu working files can contain deployment inputs.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
