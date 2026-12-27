@@ -34,11 +34,17 @@ window.fetch = async (input, options = {}) => {
     if (q.get('facet')) {
       if (q.get('facet') === 'preview' && (options.method !== 'POST' || q.get('expected_digest') !== 'abc')) return response({},403);
       f.facetCalls = (f.facetCalls || 0) + 1;
+      if (f.failSample && q.get('facet') === 'preview') {
+        f.failSample = false;
+        return response({}, 502);
+      }
       if (f.unavailable) return response({status:'unavailable'});
       if (q.get('facet') === 'preview') {
         return new Response('{"status":"available","engine":"test","columns":[{"name":"id","type":"bigint"}],"rows":[[789],[9007199254740993]],"truncated":true}');
       }
-      return response({status:'available',source:'test',observedAt:123456,upstream:[{namespaceSegments:['sales'],table:'raw_orders'}],downstream:[{namespaceSegments:['sales'],table:'daily_orders'}]});
+      return response({status:'available',source:'polaris',provenance:'declared',observedAt:123456,
+        upstream:[{namespaceSegments:['sales'],table:'raw_orders',columns:[{from:'raw_id',to:'id'}]}],
+        downstream:[{namespaceSegments:['sales'],table:'daily_orders',columns:[{from:'id',to:'order_key'}]}]});
     }
     if (f.holdDetail && q.get('table') === 'orders') return new Promise(resolve => { f.pending.detail = () => resolve(response({error: 'Old selection failed'}, 503)); });
     const entity = {catalog: q.get('catalog'), namespace: q.get('namespace'), table: q.get('table')};
@@ -162,8 +168,13 @@ with sync_playwright() as p:
         expect(tab).to_have_attribute('aria-pressed', 'true')
         assert page.evaluate('catalogFixture.facetCalls || 0') == 0
         expect(page.locator('.detail-pane')).to_contain_text('trino', timeout=1300)
+        page.evaluate('catalogFixture.failSample = true')
         page.get_by_role('button', name='Load sample').click()
         pane = page.locator('.detail-pane')
+        retry = pane.get_by_role('button', name='Retry preview')
+        expect(retry).to_be_visible(timeout=1500)
+        assert page.evaluate('catalogFixture.facetCalls') == 1
+        retry.click()
         expect(pane).to_contain_text('789')
         expect(pane.locator('tbody td').last).to_have_text('9007199254740993')
         expect(pane).to_contain_text('partial')
@@ -171,6 +182,9 @@ with sync_playwright() as p:
         page.get_by_role('button', name='Lineage').click()
         expect(pane).to_contain_text('sales.raw_orders')
         expect(pane).to_contain_text('sales.daily_orders')
+        expect(pane).to_contain_text('Declared lineage')
+        expect(pane).to_contain_text('raw_id → id')
+        expect(pane).to_contain_text('id → order_key')
         expect(pane).not_to_contain_text('789')
         page.evaluate('catalogFixture.unavailable = true')
         page.get_by_role('button', name='Lineage').click()

@@ -13,3 +13,8 @@ Feature: Admit exact table bindings for inspection
     When the supplied digest matches the current contract
     Then the sample includes a mock order
     And stale digests and revoked grants both return forbidden without sample rows
+
+  @test-catalog_analysis::tests::preview_binding_is_unambiguous
+  Scenario: Do not guess a preview binding
+    Given a catalog with one protected engine binding
+    Then a second engine or a second catalog for the same native target disables preview

@@ -264,6 +264,13 @@ spec:
               value: "1"
             - name: ASTER_SIM_MODE
               value: "1"
+            # Declared from the CTAS in tpch.yaml. COUNT(*) has no direct column copy.
+            - name: ASTER_POLARIS_LINEAGE
+              value: >-
+                [{"catalog":"polaris",
+                  "from":{"namespace":["sales"],"table":"orders"},
+                  "to":{"namespace":["sales"],"table":"orders_by_status"},
+                  "columns":[{"from":"orderstatus","to":"orderstatus"}]}]
             - name: ASTER_DEFAULT_CATALOG
               value: polaris
             - name: ASTER_GRANTS

@@ -3,6 +3,7 @@
 
 use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc, Mutex};
 
+use aster_core::catalog::{ColumnLineage, LineagePeer, TableLineage};
 use aster_core::*;
 use aster_server::{app, AppState, Metrics};
 use axum::{
@@ -43,10 +44,79 @@ impl Catalog for ProtectedCatalog {
             "protected catalog requires a session token".into(),
         ))
     }
+    async fn list_descriptors_qualified_as(
+        &self,
+        segments: &[String],
+        token: Option<&str>,
+    ) -> Result<Vec<TableDescriptor>> {
+        self.refuse_without_token(token)?;
+        assert_eq!(segments, ["sales"]);
+        Ok(["orders", "summary", "other"]
+            .into_iter()
+            .map(|name| TableDescriptor {
+                table: sales(name),
+                schema_available: true,
+                format: None,
+                base_location: None,
+            })
+            .collect())
+    }
+    async fn table_schema_as(&self, table: &TableRef, token: Option<&str>) -> Result<TableSchema> {
+        self.refuse_without_token(token)?;
+        assert!(matches!(table.name.as_str(), "orders" | "summary"));
+        Ok(TableSchema {
+            table: table.clone(),
+            columns: vec![ColumnSchema {
+                name: if table.name == "orders" {
+                    "status"
+                } else {
+                    "group"
+                }
+                .into(),
+                data_type: "string".into(),
+                nullable: false,
+            }],
+        })
+    }
+    async fn table_lineage(&self, table: &TableRef) -> Result<Option<TableLineage>> {
+        let mut downstream = vec![LineagePeer {
+            table: sales("hidden"),
+            columns: vec![],
+        }];
+        if table.name == "orders" {
+            downstream.push(LineagePeer {
+                table: sales("summary"),
+                columns: [
+                    ("status", "group"),
+                    ("private", "group"),
+                    ("status", "removed"),
+                ]
+                .into_iter()
+                .map(|(from, to)| ColumnLineage {
+                    from: from.into(),
+                    to: to.into(),
+                })
+                .collect(),
+            });
+        }
+        Ok(Some(TableLineage {
+            declared: true,
+            upstream: vec![],
+            downstream,
+        }))
+    }
     async fn table_schema(&self, _: &TableRef) -> Result<TableSchema> {
         Err(CoreError::Unauthorized(
             "protected catalog requires a session token".into(),
         ))
+    }
+}
+
+fn sales(name: &str) -> TableRef {
+    TableRef {
+        namespace: "sales".into(),
+        namespace_segments: vec!["sales".into()],
+        name: name.into(),
     }
 }
 
@@ -170,7 +240,11 @@ fn fixture() -> (
 }
 
 async fn browse(app: &Router, cookie: Option<&str>) -> (StatusCode, Value) {
-    let mut request = Request::builder().uri("/api/catalogs/lake/namespaces");
+    get(app, cookie, "/api/catalogs/lake/namespaces").await
+}
+
+async fn get(app: &Router, cookie: Option<&str>, path: &str) -> (StatusCode, Value) {
+    let mut request = Request::builder().uri(path);
     if let Some(cookie) = cookie {
         request = request.header("cookie", cookie);
     } else {
@@ -271,4 +345,50 @@ async fn an_expired_session_token_is_not_forwarded_to_the_protected_catalog() {
     let (status, _) = browse(&app, Some(&format!("aster_session={}", record.sid))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn declared_lineage_requires_visible_peers_and_fields() {
+    let (app, seen, _, sessions) = fixture();
+    let path = "/api/catalog/detail?catalog=lake&namespace=sales&facet=lineage&table=";
+    let orders = format!("{path}orders");
+    assert_eq!(get(&app, None, &orders).await.0, StatusCode::FORBIDDEN);
+    seen.lock().unwrap().clear();
+    let identity = Identity {
+        subject: "alice".into(),
+        roles: vec![Role::Editor],
+        groups: vec![],
+        user_uuid: None,
+        display_name: None,
+    };
+    let record = sessions
+        .create_verified_with_token(
+            &identity,
+            Some(EngineToken {
+                value: "caller".into(),
+                expires_at: now() + 300,
+            }),
+            None,
+            now(),
+        )
+        .await
+        .unwrap();
+    let cookie = format!("aster_session={}", record.sid);
+    let (status, graph) = get(&app, Some(&cookie), &orders).await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    assert_eq!(graph["provenance"], "declared");
+    assert_eq!(
+        graph["downstream"],
+        serde_json::json!([{
+            "namespace":"sales","namespaceSegments":["sales"],"table":"summary",
+            "columns":[{"from":"status","to":"group"}],
+        }])
+    );
+    assert!(seen
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|value| value.as_deref() == Some("caller")));
+    let (_, hidden) = get(&app, Some(&cookie), &format!("{path}other")).await;
+    assert_eq!(hidden, serde_json::json!({"status":"unavailable"}));
 }

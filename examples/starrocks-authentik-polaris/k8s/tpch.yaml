@@ -50,6 +50,12 @@ spec:
                       ok=0
                     fi
                   done
+                  if [ "$ok" = 1 ] && ! trino --server "$TRINO" --execute \
+                    "CREATE TABLE IF NOT EXISTS polaris.sales.orders_by_status AS
+                     SELECT orderstatus, count(*) AS orders FROM polaris.sales.orders GROUP BY orderstatus"; then
+                    echo "failed sales.orders_by_status"
+                    ok=0
+                  fi
                   # Ready only when every documented table exists.
                   if [ "$ok" = 1 ]; then
                     touch /tmp/tpch-done

@@ -141,3 +141,13 @@ async fn month(_: &mut Contract) {
 async fn paging(_: &mut Contract) {
     mcp("PASS paging").await;
 }
+
+#[then("MCP runs the approved saved SQL once and saves only the reviewed edit against its original revision")]
+async fn cell_actions(_: &mut Contract) {
+    mcp("PASS actions").await;
+}
+
+#[then("MCP over HTTP authenticates every POST, rejects browser origins and rechecks the Aster session")]
+async fn http_access(_: &mut Contract) {
+    mcp("PASS http").await;
+}

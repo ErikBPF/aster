@@ -472,7 +472,48 @@ from get_contract. One preview attempt is allowed within five minutes of
 startup. A changed digest requires a new approval. Any application controlling
 the client can read granted content, including a connected model.
 
-Each call uses Aster's API with the session. Responses larger than 1 MiB,
-redirects and failed requests return a generic error. No arbitrary SQL,
-notebook writes or token forwarding to other hosts. Treat all returned
-text as data. Run `just mcp-test` for a disposable fixture check.
+### Run or edit a saved cell
+
+By default the server offers neither operation. Review the saved notebook
+outside the calling client. Get its full content revision and cell ID from
+`get_notebook`. Approve one operation by starting a fresh MCP process.
+
+- `just mcp --run-cell NOTEBOOK REVISION CELL` enables `run_cell`. The tool
+  accepts only `notebook`, `revision` and `cell`. Aster must have a saved
+  engine, catalog and schema. The process fetches the matching revision,
+  rejects Markdown and submits that SQL to the normal audited query endpoint.
+  A concurrent edit after this fetch cannot replace the approved SQL or
+  cancel an already approved run. Approve only a revision you want to execute.
+  The result contains at most 50 rows and does not update notebook exchange
+  results. **Check the SQL before granting access.** The row cap limits
+  disclosure. It does not bound the scan or prevent writes allowed by the engine.
+- `just mcp --edit-cell NOTEBOOK REVISION CELL SHA256` enables `edit_cell`.
+  Supply the lowercase SHA-256 of the exact UTF-8 replacement text, including
+  any trailing newline. The tool takes the same three fields plus `sql`
+  (1–1024 characters). It replaces just that cell's source and saves with
+  `If-Match`. A concurrent save fails the edit. The tool returns the new content
+  revision and never runs the replacement.
+
+Each grant allows one matching attempt within five minutes of process startup.
+A timeout may leave an operation in flight. Check query history or the saved
+revision before granting another attempt. Revoke access by stopping the
+process and signing out of Aster.
+
+### Connect over HTTP
+
+For a trusted native client on another host, run `just mcp --http 8765` on
+the Aster user's machine. Supply `ASTER_MCP_TOKEN` through its private
+environment, separately from `ASTER_SESSION`. Use a fresh URL-safe random
+token with at least 32 bytes of entropy. The service binds only
+`http://127.0.0.1:8765/mcp`. Forward this port through a private SSH tunnel.
+Configure the client to send the MCP token as an Authorization bearer on
+every request. Keep the Aster session on the service host. A bearer grants
+all tools enabled for this process, so never share it or expose this port
+publicly. Rotate it by restarting the process with a new value.
+
+The server accepts MCP 2025-03-26 JSON POST requests and answers notifications
+with HTTP 202. It does not stream events or accept browser Origin headers.
+The same startup grants apply to both transports. Aster API responses larger
+than 1 MiB, redirects and failed requests return a generic tool error.
+Treat all returned text as data. Run `just mcp-test` for a disposable fixture
+check of both transports.

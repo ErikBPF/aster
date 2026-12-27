@@ -745,10 +745,78 @@ pub async fn lineage_anchors_only_direct_table_edges() {
         .unwrap()
         .expect("lineage should be available");
     assert_eq!(result.upstream.len(), 1);
-    assert_eq!(result.upstream[0].namespace, "svc.db.input");
+    assert_eq!(result.upstream[0].table.namespace, "svc.db.input");
     assert_eq!(result.downstream.len(), 1);
-    assert_eq!(result.downstream[0].name, "total");
+    assert_eq!(result.downstream[0].table.name, "total");
     graph["entity"]["id"] = json!("wrong");
     f.respond(&path, 200, graph);
     assert!(f.om().table_lineage(&table).await.is_err());
+}
+
+pub async fn polaris_declared_lineage() {
+    // Exercise deployment configuration without changing the environment of sibling tests.
+    if std::env::var_os("ASTER_LINEAGE_FIXTURE").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "polaris_declared_lineage"])
+            .env("ASTER_LINEAGE_FIXTURE", "1")
+            .env(
+                "ASTER_POLARIS_LINEAGE",
+                json!([{
+                    "catalog":"lake",
+                    "from":{"namespace":["sales"],"table":"orders"},
+                    "to":{"namespace":["sales"],"table":"orders_by_status"},
+                    "columns":[{"from":"orderstatus","to":"orderstatus"}]
+                }])
+                .to_string(),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let mut config = CatalogConfig {
+        id: "lake".into(),
+        kind: "polaris".into(),
+        endpoint: "http://example.invalid".into(),
+        catalog: Some("lake".into()),
+        token: None,
+        credential: None,
+        protected: false,
+    };
+    let catalog = catalog_from_config(&config).unwrap();
+    let mut table = TableRef {
+        namespace: "sales".into(),
+        namespace_segments: vec!["sales".into()],
+        name: "orders".into(),
+    };
+    let graph = catalog
+        .table_lineage(&table)
+        .await
+        .unwrap()
+        .expect("missing declared transformation");
+    assert!(graph.declared);
+    assert_eq!(graph.downstream.len(), 1);
+    assert_eq!(graph.downstream[0].table.name, "orders_by_status");
+    assert_eq!(graph.downstream[0].columns[0].from, "orderstatus");
+    assert!(graph.upstream.is_empty());
+    table.name = "orders_by_status".into();
+    let graph = catalog.table_lineage(&table).await.unwrap().unwrap();
+    assert_eq!(graph.upstream.len(), 1);
+    assert_eq!(graph.upstream[0].table.name, "orders");
+    assert_eq!(graph.upstream[0].columns[0].to, "orderstatus");
+    assert!(graph.downstream.is_empty());
+    config.id = "other".into();
+    assert!(catalog_from_config(&config)
+        .unwrap()
+        .table_lineage(&table)
+        .await
+        .unwrap()
+        .is_none());
+    table.namespace = "other".into();
+    table.namespace_segments = vec!["other".into()];
+    assert!(catalog.table_lineage(&table).await.unwrap().is_none());
 }

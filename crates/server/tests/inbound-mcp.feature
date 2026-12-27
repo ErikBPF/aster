@@ -1,5 +1,5 @@
 @contract @flow-assistance
-Feature: Use Aster from a local MCP client
+Feature: Use Aster from an authorized MCP client
 
   Scenario: Discover data without disclosing private context
     Then MCP discovery returns admitted metadata and excludes private history, endpoints, source and rows
@@ -12,3 +12,9 @@ Feature: Use Aster from a local MCP client
 
   Scenario: Page visible resources without crossing sessions
     Then discovery pages recheck the listing and reject foreign, stale or mismatched cursors
+
+  Scenario: Run and edit only approved saved cells
+    Then MCP runs the approved saved SQL once and saves only the reviewed edit against its original revision
+
+  Scenario: Use a separate bearer for HTTP access
+    Then MCP over HTTP authenticates every POST, rejects browser origins and rechecks the Aster session

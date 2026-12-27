@@ -3650,7 +3650,8 @@ if (catalogPage) {
         region.append(table);
         pane.append(region);
       } else {
-        status.textContent = result.source + ' · one hop · checked ' + new Date(result.observedAt * 1000).toLocaleString();
+        const source = result.provenance === 'declared' ? 'Declared lineage · ' + result.source : result.source;
+        status.textContent = source + ' · one hop · checked ' + new Date(result.observedAt * 1000).toLocaleString();
         for (const [direction, peers] of [['Upstream', result.upstream], ['Downstream', result.downstream]]) {
           const title = document.createElement('h3');
           title.textContent = direction;
@@ -3659,6 +3660,12 @@ if (catalogPage) {
             const item = document.createElement('li');
             const label = [...peer.namespaceSegments, peer.table].join('.');
             item.appendChild(treeButton(label, 'btn ghost', () => selectEntity(detail.entity.catalog, peer.namespace, peer.table)));
+            for (const link of peer.columns || []) {
+              const mapping = document.createElement('div');
+              mapping.className = 'lineage-columns';
+              mapping.textContent = link.from + ' → ' + link.to;
+              item.appendChild(mapping);
+            }
             list.appendChild(item);
           }
           if (!peers.length) list.textContent = 'No visible recorded edges.';
@@ -3666,7 +3673,9 @@ if (catalogPage) {
         }
       }
     } catch (_) {
+      if (!status.isConnected || currentDetail !== detail) return;
       status.textContent = 'Could not load ' + facet + '. Check access and try again.';
+      pane.appendChild(treeButton('Retry ' + facet, 'btn', () => showFacet(pane, facet)));
     }
   }
 
