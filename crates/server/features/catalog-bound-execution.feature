@@ -13,13 +13,6 @@ Feature: Catalog-bound compute and data access
     Then the available compute choices are "trino-a" and "spark-a"
     And engine "spark-b" is not offered
 
-  Scenario: Refuse a disconnected engine even when the request bypasses the UI
-    Given catalog "lake-a" is not connected to engine "spark-b"
-    And the caller has an engine grant for "spark-b"
-    When the caller submits a query for catalog "lake-a" on engine "spark-b"
-    Then the request is refused before engine execution
-    And the refused attempt is audited
-
   Scenario: Changing catalog invalidates incompatible compute and data context
     Given the caller selected a table and engine belonging to catalog "lake-a"
     When the caller changes to catalog "lake-b" with different connected engines

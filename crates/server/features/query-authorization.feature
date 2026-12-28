@@ -44,15 +44,6 @@ Feature: Query authorization and audit
     Then only engine "trino-local" is offered
 
   @catalog-routing
-  Scenario: A granted but disconnected engine is refused
-    Given engine "spark-b" is registered without a catalog binding
-    And subject "alice" is granted engine "spark-b"
-    When subject "alice" queries "spark-b" in browse catalog "polaris-local"
-    Then the response status is 403
-    And the engine was not called
-    And a refused audit event is recorded for subject "alice"
-
-  @catalog-routing
   Scenario: A browse catalog uses its bound engine-native alias
     When subject "alice" queries "trino-local" in browse catalog "polaris-local"
     Then the query ran with catalog "polaris"

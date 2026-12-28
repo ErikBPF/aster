@@ -23,6 +23,8 @@ use cucumber::{given, then, when, World};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "support/ai_registration.rs"]
+mod ai_registration;
 #[path = "support/analysis.rs"]
 mod analysis;
 #[path = "support/backend_identity.rs"]
@@ -39,6 +41,8 @@ mod managed_helpers;
 mod managed_replacement;
 #[path = "support/managed_startup.rs"]
 mod managed_startup;
+#[path = "support/sso.rs"]
+mod sso;
 #[path = "support/team_isolation.rs"]
 mod team_isolation;
 #[path = "support/workspace_fixture.rs"]
@@ -415,6 +419,8 @@ struct Contract {
     startup: Option<managed_startup::Startup>,
     mcp_lists: Vec<Value>,
     oidc: oidc_browser::Browser,
+    /// Keep one router for scenarios that exercise state across requests.
+    scenario_router: Option<Router>,
     assistance: Option<Assistance>,
     /// Executions of the stub engine, observable across steps.
     calls: Arc<AtomicUsize>,
@@ -834,7 +840,7 @@ impl Contract {
 
     /// Sends a request through the router and records status, body and JSON.
     async fn send(&mut self, request: Request<Body>) {
-        let router = self.build();
+        let router = self.scenario_router.clone().unwrap_or_else(|| self.build());
         let response = router.oneshot(request).await.expect("router call");
         let status = response.status();
         self.location = response
@@ -1653,6 +1659,14 @@ async fn catalogs_have_fields(world: &mut Contract) {
         }
     }
     assert_eq!(catalogs[0]["id"], "polaris-local");
+}
+
+#[then("the error identifies a disconnected engine")]
+fn disconnected_engine(world: &mut Contract) {
+    assert_eq!(
+        world.json.as_ref().unwrap()["error"],
+        "engine is not connected to selected catalog"
+    );
 }
 
 #[then(expr = "the error names the missing grant")]
