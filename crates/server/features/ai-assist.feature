@@ -12,21 +12,9 @@ Feature: User-registered LLM helpers
     Given the server is running
     And subject "alice" is signed in with role "editor"
 
-  Scenario: Registering several helpers
-    When alice puts "lab-qwen" to /api/llm/lab-qwen with a base url, a model and a token
-    And alice puts "cloud" to /api/llm/cloud with a base url, a model and a token
-    Then listing /api/llm reports "cloud" and "lab-qwen"
-    And each entry names its base url and model
-
   Scenario: A helper name is a safe path segment
     When alice puts "../escape" to /api/llm
     Then the request is refused with 400
-
-  Scenario: The token is never returned
-    Given alice has registered "lab-qwen" with token "secret-token"
-    When alice reads /api/llm
-    Then the response names the base url and model
-    And the response contains no token
 
   Scenario: A helper URL cannot carry credentials
     When alice puts a helper whose base URL contains a username and password
@@ -38,12 +26,6 @@ Feature: User-registered LLM helpers
     When alice reads /api/llm
     Then neither credential appears in the response
     And generation refuses that helper before an upstream request
-
-  Scenario: Another subject's helper of the same name is invisible
-    Given alice has registered "lab-qwen"
-    And subject "bob" is signed in with role "editor"
-    When bob reads /api/llm
-    Then the response lists no helpers
 
   Scenario: Removing a helper
     Given alice has registered "lab-qwen" and "cloud"

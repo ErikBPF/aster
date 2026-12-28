@@ -16,6 +16,10 @@ use super::Contract;
 mod oidc;
 use oidc::*;
 
+pub(super) fn provider() -> Arc<dyn aster_core::IdentityProvider> {
+    Arc::new(TrustedIdentity::default())
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     pending: Vec<Login>,
