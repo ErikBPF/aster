@@ -4,8 +4,8 @@ unset PYTHONOPTIMIZE DEVSPACE_CONFIG DEVSPACE_PROFILE DEVSPACE_KUBECONFIG
 export NO_PROXY="localhost,127.0.0.1,${NO_PROXY:-}"
 export no_proxy="localhost,127.0.0.1,${no_proxy:-}"
 case ${1:-} in
-  compute|benchmark|catalog) suite=$1 ;;
-  *) echo "usage: just e2e compute|benchmark|catalog" >&2; exit 2 ;;
+  starrocks|compute|benchmark|catalog) suite=$1 ;;
+  *) echo "usage: just e2e starrocks|compute|benchmark|catalog" >&2; exit 2 ;;
 esac
 
 # Never switch the developer's context or adopt an existing Minikube profile.
@@ -63,7 +63,7 @@ fi
 if [[ $suite == catalog ]]; then
     just polaris-delta-validation
 fi
-if [[ $suite == benchmark ]]; then
+if [[ $suite == benchmark || $suite == starrocks ]]; then
     just build-minikube
     bash tests/e2e/verify.sh "$suite" bash "tests/e2e/$suite/run.sh" "$profile"
 else

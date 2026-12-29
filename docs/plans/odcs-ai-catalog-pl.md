@@ -1,5 +1,9 @@
 # ODCS-first AI and catalog: PL
 
+[Revision 26](odcs-ai-catalog.md#starrocks-first-and-partial-disclosure-r26)
+covers private object storage, partial disclosure and the
+[StarRocks validation](odcs-ai-catalog-rv.md#starrocks-caller-permissions-r26).
+
 [Revision 25](odcs-ai-catalog.md#catalog-authority-and-starrocks-validation-r25)
 changes the access model and requires StarRocks validation first. Earlier
 contract and schema-owner rules below describe the previous baseline.

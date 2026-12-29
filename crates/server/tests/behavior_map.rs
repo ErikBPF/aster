@@ -220,7 +220,7 @@ fn behavior_map() {
                         assert!(
                             matches!(
                                 test.split_once('_'),
-                                Some(("compute" | "catalog" | "benchmark", _))
+                                Some(("compute" | "catalog" | "benchmark" | "starrocks", _))
                             ),
                             "{path}: name a suite run by bdd-complete"
                         );

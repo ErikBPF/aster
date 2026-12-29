@@ -71,20 +71,23 @@ dev:
 pipelines:
   deploy:
     run: |-
-      create_deployments namespaces
-      create_deployments authentik
-      kubectl rollout status deployment/authentik-server -n authentik --timeout=300s
-      create_deployments polaris
-      kubectl rollout status deployment/polaris -n polaris --timeout=300s
-      kubectl rollout status deployment/polaris-setup -n polaris --timeout=300s
-      kubectl rollout status deployment/rustfs -n polaris --timeout=300s
-      create_deployments trino
-      kubectl rollout status deployment/trino -n trino --timeout=300s
-      create_deployments tpch
-      kubectl rollout status deployment/tpch-load -n polaris --timeout=300s
-      create_deployments starrocks
-      kubectl rollout status deployment/starrocks -n starrocks --timeout=300s
-      create_deployments catalog-init
-      kubectl rollout status deployment/starrocks-catalog-init -n starrocks --timeout=300s
+      run_pipelines backends
       create_deployments aster
       kubectl rollout status deployment/aster-server -n aster --timeout=300s
+  backends:
+    run: |-
+      create_deployments namespaces
+      create_deployments authentik
+      kubectl rollout status deployment/authentik-server -n authentik --timeout=720s
+      create_deployments polaris
+      kubectl rollout status deployment/polaris -n polaris --timeout=720s
+      kubectl rollout status deployment/polaris-setup -n polaris --timeout=720s
+      kubectl rollout status deployment/rustfs -n polaris --timeout=720s
+      create_deployments trino
+      kubectl rollout status deployment/trino -n trino --timeout=720s
+      create_deployments tpch
+      kubectl rollout status deployment/tpch-load -n polaris --timeout=720s
+      create_deployments starrocks
+      kubectl rollout status deployment/starrocks -n starrocks --timeout=720s
+      create_deployments catalog-init
+      kubectl rollout status deployment/starrocks-catalog-init -n starrocks --timeout=720s

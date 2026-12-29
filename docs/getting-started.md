@@ -114,9 +114,12 @@ Authentik setup and browser gate on top.
 | [Catalog init](../examples/starrocks-authentik-polaris/k8s/catalog-init.yaml) | `starrocks` | Creates the StarRocks JWT integration and external `polaris` catalog, then switches it to JWT |
 
 The example is development-only: it contains inline credentials, an in-memory
-Polaris metastore and static RustFS keys. Per-user data authorization is
-delegated to Polaris with `catalog.access.control=allowall` plus public catalog
-USAGE; the Aster grant gates engine admission, not table-level policy.
+Polaris metastore and static RustFS keys for seeding. StarRocks uses the
+caller's JWT and requests temporary storage credentials from Polaris.
+Public catalog USAGE lets users select the catalog. The Aster grant controls
+compute access. Recreate disposable clusters that still have the old catalog
+with static storage keys. The initializer refuses readiness for that configuration.
+Run `just e2e starrocks` for separate reader and browser identities.
 
 ## Manual walkthrough
 

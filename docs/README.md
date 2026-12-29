@@ -26,6 +26,7 @@ explain the current product and its development workflow.
 | Connect an MCP client, run or edit an approved cell | [Local MCP server](ai.md#local-mcp-server) |
 | Generate group grants and deploy the pinned policy | [Terraform-managed access](deploy.md#terraform-managed-access) |
 | Run Compose, minikube or Helm | [Deployment](deploy.md) |
+| Verify caller permissions through StarRocks | [Disposable two-user test and observed limits](plans/odcs-ai-catalog-rv.md#starrocks-caller-permissions-r26) |
 | Try the isolated benchmark notebook demo | [Real notebooks, TPC-H/TPC-DS catalogs, access and receipts](plans/odcs-ai-catalog-rv.md#r24-delivered-real-benchmark-notebooks-2026-10-09) |
 | Back up, upgrade or troubleshoot | [Operations](operations.md) |
 | Call the API or understand test coverage | [API and tests](api-and-tests.md) |

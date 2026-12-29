@@ -46,7 +46,7 @@ if [[ ${0##*/} == kubectl && $* == "config current-context" ]]; then
 fi
 """)
             client.chmod(0o700)
-        for probe in ("tests/live-backends.sh", "tests/e2e/catalog/run.sh", "tests/e2e/benchmark/run.sh"):
+        for probe in ("tests/live-backends.sh", "tests/e2e/catalog/run.sh", "tests/e2e/benchmark/run.sh", "tests/e2e/starrocks/run.sh"):
             file = work / probe
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text('echo "$0 $*" >>"$TRACE"\nif [[ $MODE == failure ]]; then exit 42; fi\n')
@@ -80,19 +80,21 @@ fi
         assert result.returncode == (42 if mode == "failure" else 0), result.stderr
         probes = [line.split()[0] for line in calls if line.startswith("tests/")]
         assert probes == ["tests/live-backends.sh" if suite == "compute" else f"tests/e2e/{suite}/run.sh"]
-        if suite != "benchmark":
+        if suite not in ("benchmark", "starrocks"):
             assert any(f"devspace run-pipeline backends --kube-context {profile}" in line for line in calls)
         else:
             assert any(line.startswith("just build-minikube ") for line in calls)
 
 
-for selected in ("invalid", "compute", "catalog", "benchmark"):
+for selected in ("invalid", "starrocks", "compute", "catalog", "benchmark"):
     launch(selected)
 print("TOOLING_PASS e2e_select")
 launch("compute", "mismatch")
 launch("compute", "failure")
 launch("compute", "cleanup")
 print("TOOLING_PASS e2e_cleanup")
+for check in ("check_identity.py", "check-contracts.py"):
+    subprocess.run(["python3", "-B", f"tests/e2e/starrocks/{check}"], check=True)
 for suite in ("catalog", "benchmark"):
     subprocess.run(["python3", "-B", f"tests/e2e/{suite}/check.py"], check=True)
 
