@@ -463,8 +463,19 @@ async fn grant_and_scoped_list_keep_shared_qwen_distinct_from_personal_qwen() {
         "admin grants must be durable before shared use"
     );
 
+    let bob = app.clone().oneshot(Request::builder()
+        .method("PUT")
+        .uri("/api/llm/qwen")
+        .header("content-type", "application/json")
+        .header("x-aster-subject", "bob")
+        .header("x-aster-roles", "editor")
+        .body(Body::from(json!({"base_url":"http://bob.example.invalid/v1","model":"bob-qwen","api_key":"bob-secret"}).to_string()))
+        .unwrap()).await.unwrap();
+    assert_eq!(bob.status(), StatusCode::OK);
     let (status, list) = request(&app, "GET", "/api/llm", Some(&cookie), json!({})).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(!list.to_string().contains("bob-qwen"));
     assert!(list
         .as_array()
         .unwrap()
@@ -873,6 +884,8 @@ async fn approved_https_routes_exact_scoped_credential_and_never_follows_redirec
         .await;
         assert_eq!(status, StatusCode::OK, "{completion}");
         assert_eq!(completion["sql"], "SELECT 77");
+        assert!(!completion.to_string().contains("shared-secret"));
+        assert!(!completion.to_string().contains("personal-secret"));
         assert_eq!(seen.lock().unwrap().last().unwrap().1, expected_model);
     }
     assert_eq!(
@@ -958,15 +971,26 @@ async fn approved_https_routes_exact_scoped_credential_and_never_follows_redirec
     upstream.abort();
 }
 
-#[tokio::test]
-async fn revoked_first_send_does_not_create_conversation_or_call_upstream() {
+const ANALYSTS: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const ALICE: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+struct SharedFixture {
+    app: Router,
+    cookie: String,
+    authority: Arc<FakeCurrentIdentity>,
+    conversations: Arc<CountingConversations>,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+    upstream: tokio::task::JoinHandle<()>,
+}
+
+async fn shared_fixture(id: &str, enabled: bool) -> SharedFixture {
     let (origin, seen, _redirected, upstream, _temporary) = https_model_fixture().await;
     let authority = Arc::new(FakeCurrentIdentity {
         value: Mutex::new(Some(CurrentIdentity {
-            user_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+            user_uuid: ALICE.into(),
             active: true,
             roles: vec![Role::Editor],
-            groups: vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()],
+            groups: vec![ANALYSTS.into()],
         })),
     });
     let conversations = Arc::new(CountingConversations::default());
@@ -975,13 +999,18 @@ async fn revoked_first_send_does_not_create_conversation_or_call_upstream() {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let (app, sessions) =
-        fixture_with_conversations(Some(authority), &origin, http, conversations.clone()).await;
+    let (app, sessions) = fixture_with_conversations(
+        enabled.then_some(authority.clone() as Arc<dyn CurrentIdentityProvider>),
+        &origin,
+        http,
+        conversations.clone(),
+    )
+    .await;
     assert_eq!(
         request(
             &app,
             "PUT",
-            "/api/admin/shared-models/qwen",
+            &format!("/api/admin/shared-models/{id}"),
             None,
             json!({"base_url":format!("{origin}/v1"),"model":"shared-qwen","api_key":"shared-secret"}),
         )
@@ -989,11 +1018,231 @@ async fn revoked_first_send_does_not_create_conversation_or_call_upstream() {
         .0,
         StatusCode::OK
     );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let alice = sessions
+        .create_verified(
+            &Identity {
+                subject: "alice".into(),
+                roles: vec![Role::Editor],
+                groups: vec![ANALYSTS.into()],
+                user_uuid: Some(ALICE.into()),
+                display_name: None,
+            },
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let cookie = format!("aster_session={}", alice.sid);
+    SharedFixture {
+        app,
+        cookie,
+        authority,
+        conversations,
+        seen,
+        upstream,
+    }
+}
+
+impl SharedFixture {
+    async fn grant(&self, grant: Value) {
+        assert_eq!(
+            request(
+                &self.app,
+                "PUT",
+                "/api/admin/shared-models/qwen/grants",
+                None,
+                json!({"expected_revision":0,"grants":[grant]})
+            )
+            .await
+            .0,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    async fn assert_denied(&self, reference: &str) {
+        let before = self.seen.lock().unwrap().len();
+        let (status, list) =
+            request(&self.app, "GET", "/api/llm", Some(&self.cookie), json!({})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!list.to_string().contains(reference));
+        for (method, path, body) in [
+            (
+                "PUT",
+                "/api/notebooks/report/helper",
+                json!({"helper":reference}),
+            ),
+            (
+                "POST",
+                "/api/ai",
+                json!({"helper":reference,"prompt":"explain"}),
+            ),
+        ] {
+            assert_eq!(
+                request(&self.app, method, path, Some(&self.cookie), body)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let response = self.app.clone().oneshot(
+            Request::builder().method("POST").uri("/aster.v1.Aster/SendMessage")
+                .header("content-type","application/json")
+                .header("connect-protocol-version","1")
+                .header("cookie",&self.cookie)
+                .body(Body::from(json!({"notebook":"report","helper":reference,"prompt":"explain","expectedRevision":"0"}).to_string())).unwrap()
+        ).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(self.seen.lock().unwrap().len(), before);
+    }
+
+    async fn check_grant_with_spoofed_claims(&self, denied_role: Role) {
+        let (status, result) = request(
+            &self.app,
+            "POST",
+            "/api/ai",
+            Some(&self.cookie),
+            json!({"helper":"shared/qwen","prompt":"explain"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(
+            self.seen.lock().unwrap().as_slice(),
+            &[("Bearer shared-secret".into(), "shared-qwen".into())]
+        );
+        self.authority.set(Some(CurrentIdentity {
+            user_uuid: ALICE.into(),
+            active: true,
+            roles: vec![denied_role],
+            groups: vec![],
+        }));
+        let forged = self
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ai")
+                    .header("content-type", "application/json")
+                    .header("cookie", &self.cookie)
+                    .header("x-aster-groups", ANALYSTS)
+                    .header("x-aster-roles", "admin")
+                    .body(Body::from(
+                        json!({"helper":"shared/qwen","prompt":"explain"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+        assert_eq!(self.seen.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn registration_alone_does_not_enable_shared_use() {
+    let fixture = shared_fixture("qwen", false).await;
+    fixture.assert_denied("shared/qwen").await;
+    fixture.upstream.abort();
+}
+
+#[tokio::test]
+async fn ungranted_company_model_receives_no_assistance_requests() {
+    let fixture = shared_fixture("company-sql", true).await;
+    fixture.assert_denied("shared/company-sql").await;
+    fixture.upstream.abort();
+}
+
+#[tokio::test]
+async fn current_group_revocation_or_outage_overrides_saved_model() {
+    let fixture = shared_fixture("qwen", true).await;
+    fixture.grant(json!({"group":ANALYSTS})).await;
+    for (method, path, body) in [
+        (
+            "PUT",
+            "/api/notebooks/report/helper",
+            json!({"helper":"shared/qwen"}),
+        ),
+        (
+            "POST",
+            "/api/ai",
+            json!({"helper":"shared/qwen","prompt":"explain"}),
+        ),
+    ] {
+        assert_eq!(
+            request(&fixture.app, method, path, Some(&fixture.cookie), body)
+                .await
+                .0,
+            StatusCode::OK,
+            "{path}"
+        );
+    }
+    assert_eq!(fixture.seen.lock().unwrap().len(), 1);
+    fixture.authority.set(Some(CurrentIdentity {
+        user_uuid: ALICE.into(),
+        active: true,
+        roles: vec![Role::Editor],
+        groups: vec![],
+    }));
+    fixture.assert_denied("shared/qwen").await;
+    fixture.authority.set(None);
+    fixture.assert_denied("shared/qwen").await;
+    fixture.upstream.abort();
+}
+
+#[tokio::test]
+async fn group_only_grant_requires_verified_membership() {
+    let fixture = shared_fixture("qwen", true).await;
+    fixture.grant(json!({"group":ANALYSTS})).await;
+    fixture.check_grant_with_spoofed_claims(Role::Editor).await;
+    fixture.upstream.abort();
+}
+
+#[tokio::test]
+async fn editor_only_grant_requires_current_role() {
+    let fixture = shared_fixture("qwen", true).await;
+    fixture.grant(json!({"role":"editor"})).await;
+    fixture.authority.set(Some(CurrentIdentity {
+        user_uuid: ALICE.into(),
+        active: true,
+        roles: vec![Role::Editor],
+        groups: vec![],
+    }));
+    fixture.check_grant_with_spoofed_claims(Role::Viewer).await;
+    fixture.assert_denied("shared/qwen").await;
+    fixture.upstream.abort();
+}
+
+#[tokio::test]
+async fn revoked_first_send_does_not_create_conversation_or_call_upstream() {
+    let fixture = shared_fixture("qwen", true).await;
+    fixture.grant(json!({"group":ANALYSTS})).await;
+    let SharedFixture {
+        app,
+        cookie,
+        seen,
+        conversations,
+        upstream,
+        ..
+    } = fixture;
     let grants = "/api/admin/shared-models/qwen/grants";
-    assert_eq!(
-        request(&app, "PUT", grants, None, json!({"expected_revision":0,"grants":[{"group":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}]})).await.0,
-        StatusCode::NO_CONTENT
-    );
+    let helper_path = "/api/notebooks/report/helper";
+    let (status, _) = request(
+        &app,
+        "PUT",
+        helper_path,
+        Some(&cookie),
+        json!({"helper":"shared/qwen"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, saved) = request(&app, "GET", helper_path, Some(&cookie), json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["helper"], "shared/qwen");
     assert_eq!(
         request(
             &app,
@@ -1006,24 +1255,15 @@ async fn revoked_first_send_does_not_create_conversation_or_call_upstream() {
         .0,
         StatusCode::NO_CONTENT
     );
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    let alice = sessions
-        .create_verified(
-            &Identity {
-                subject: "alice".into(),
-                roles: vec![Role::Editor],
-                groups: vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()],
-                user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
-                display_name: None,
-            },
-            None,
-            now,
-        )
-        .await
-        .unwrap();
+    let (status, _) = request(
+        &app,
+        "POST",
+        "/api/ai",
+        Some(&cookie),
+        json!({"helper":saved["helper"],"prompt":"explain"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let response = app
         .oneshot(
             Request::builder()
@@ -1031,7 +1271,7 @@ async fn revoked_first_send_does_not_create_conversation_or_call_upstream() {
                 .uri("/aster.v1.Aster/SendMessage")
                 .header("content-type", "application/json")
                 .header("connect-protocol-version", "1")
-                .header("cookie", format!("aster_session={}", alice.sid))
+                .header("cookie", &cookie)
                 .body(Body::from(
                     json!({"notebook":"report","helper":"shared/qwen","prompt":"explain","expectedRevision":"0"}).to_string(),
                 ))

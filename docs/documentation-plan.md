@@ -16,37 +16,25 @@ Use one entry point, clear audiences, explicit document purpose, and links to
 deeper material. Aster needs operating and developer guides. No RFC, ADR,
 or spec is a prerequisite for this documentation work.
 
-## Feature-contract audit, 2026-09-23
+## Feature-contract audit
 
-The active Aster worktree has **38 `.feature` files**: 17 without
-`@unautomated`, and 21 explicitly marked `@unautomated`. The accepted
-catalog-bound execution, Polaris generic Delta, remote GitHub sync, shared
-model, local Git transaction, notebook ownership and team-workspace contracts
-are present.
-Notebook ownership now has six bound server scenarios; the remaining draft
-areas are unbound, with named executable tests covering selected slices.
-
-`just features` checks only that every file has a `Feature` and a `Scenario`.
-The server Cucumber runner deliberately skips `@unautomated`; the core runner
-binds its core contracts. `features/repo-setup.feature` is checked by
-`tests/repo-setup.sh`. `features/live-backends.feature` uses
-`tests/live-backends.sh` against a real cluster and is outside `just ci`.
-The conversation draft is exercised by separate router, PostgreSQL, and browser
-runners plus a manual Build-host check recorded in the platform stage record, but
-its Gherkin steps have no runner binding. A file's
-presence or CI's `features OK` line therefore cannot be presented as proof that
-all its scenarios ran.
+The [generated index](behavior-index.md) lists current scenarios by owner, binding
+and test lane. Use [the verification guide](bdd.md#reading-the-index) for the commands.
+`just features` checks structure only. `just bdd` verifies Cucumber and named
+Rust results. `just bdd-fixtures` exercises disposable services, including
+conversation persistence and delegated Trino policy. The live backend suite
+requires its own cluster. Use `just bdd-complete` to check for remaining gaps.
 
 | Area | Current contract | Coverage and gap |
 |---|---|---|
-| Catalog browsing and providers | `catalog.feature`, `polaris-catalog.feature`, `cube-catalog.feature`, `openmetadata-catalog.feature` | Draft Gherkin; adapter and router tests cover selected behavior. Document which provider browses metadata and which authorizes data. |
-| Data contracts and semantic output | `data-contracts.feature`, `semantic-models.feature`, `contracts.feature` | Core contracts are bound; the server contract is a draft. Document ODCS input, contract selection, and Cube/ODCS rendering separately from catalog browsing. |
-| Compute and data | `engine-pool.feature`, `spark-engine.feature`, `query-authorization.feature`, `live-backends.feature` | Authorization is bound; live Trino/Spark checks are separate from CI. Catalog-bound admission and default-disabled Generic Table metadata have named tests. Disposable Spark 3.5.6 and 4.1.3 fixtures read Generic Delta rows; the 4.1.3 fixture uses Aster's Polaris descriptor and scoped RustFS identities, with a real Bob S3 denial. A separate protected Trino fixture proves Alice/Bob policy through Aster. Protected Spark catalog/engine policy and shared Iceberg parity remain open. |
+| Catalog browsing and providers | `catalog-pages.feature`, `polaris-browsing.feature`, `cube-browsing.feature`, `openmetadata-browsing.feature` | Adapter, router and browser checks use local fixtures. The health and pagination checks cover provider failures. Document which provider browses metadata and which authorizes data. |
+| Data contracts and semantic output | `data-contracts.feature`, `semantic-models.feature`, `contract-grounding.feature` | Core contracts are bound; server loading and display have tests. SQL text alone cannot select a contract for a helper. Document ODCS input, contract selection, and Cube/ODCS rendering separately from catalog browsing. |
+| Compute and data | `engine-pool.feature`, `query-routing.feature`, `spark-connect.feature`, `query-authorization.feature`, `live-backends.feature` | Authorization is bound; live Trino/Spark checks are separate from CI. Catalog-bound admission and default-disabled Generic Table metadata have named tests. Disposable Spark 3.5.6 and 4.1.3 fixtures read Generic Delta rows; the 4.1.3 fixture uses Aster's Polaris descriptor and scoped RustFS identities, with a real Bob S3 denial. A separate protected Trino fixture proves Alice/Bob policy through Aster. Protected Spark catalog/engine policy and shared Iceberg parity remain open. |
 | Local notebook Git | `notebook-local-transaction.feature`, `notebooks.feature`, `notebook-format.feature`, `notebook-ownership.feature` | Bound local save/read/authorization and legacy ownership/CAS checks. An explicit owner-only Sync passes disposable bare-remote and HTTPS Git fixtures; the production team target remains inactive. |
-| Team workspaces and GitHub sync | `team-notebook-isolation.feature`, `team-notebook-context.feature`, `team-membership-revocation.feature`, `team-notebook-sync.feature` | [Notebook checks](bdd.md#notebook-boundaries) cover the team router, Git recovery, PostgreSQL and GitHub adapter separately. Automatic refresh on a clean remote advance remains a draft. Disposable fixtures cover designated maintainer target changes, isolated session/personal branches, PostgreSQL target CAS/audit, a team-only default-off startup path, a scoped App/HTTPS adapter, workspace-private chat/helper context with Connect parity, durable local Sync intent, and request-time team UUID membership. A direct-link team browser page has route and mocked-transport Chromium checks. Chart wiring, fresh editor-role policy, qualified Connect notebook RPCs, durable browser status, TUI parity and production workspace activation remain open; live GitHub proof needs a named team repository and installation. |
-| Personal AI helpers | `ai-assist.feature` | Unbound Gherkin; unit/router tests cover parts. A manual Build-host DeepSeek E2E is recorded in `platform/docs/plans/aster-boundaries/stages.md`, outside this repository's repeatable CI. Several personal helpers and token isolation are current behavior. |
-| Shared AI models | `shared-ai-models.feature` | Unbound draft. The encrypted admin registry, group/role grants, per-user/notebook selection, and first-request revocation pass disposable PostgreSQL and fake HTTPS IdP/model checks. Live Authentik read-after-write revocation and production activation remain open. |
-| Private notebook chat | `conversations.feature` | Unbound Gherkin; router, two-database PostgreSQL, and browser runners are in this repository. A manual Build-host check is recorded in the platform stage record; it is not a repo test. |
+| Team workspaces and GitHub sync | `team-notebook-isolation.feature`, `team-notebook-context.feature`, `team-membership-revocation.feature`, `team-notebook-sync.feature` | [Notebook checks](bdd.md#notebook-boundaries) cover the team router, Git recovery, PostgreSQL and GitHub adapter separately. Team Sync is push-only. Recoverable workspaces offer explicit Pull for clean fast-forwards. Disposable fixtures cover designated maintainer target changes, isolated session/personal branches, PostgreSQL target CAS/audit, a team-only default-off startup path, a scoped App/HTTPS adapter, workspace-private chat/helper context with Connect parity, durable local Sync intent, and request-time team UUID membership. A direct-link team browser page has route and mocked-transport Chromium checks. Chart wiring, fresh editor-role policy, qualified Connect notebook RPCs, durable browser status, TUI parity and production workspace activation remain open; live GitHub proof needs a named team repository and installation. |
+| Personal AI helpers | `personal-helper-use.feature`, `private-conversations.feature` | Helper routing has tests. Upstream sessions stay isolated. A manual Build-host DeepSeek E2E is recorded in `platform/docs/plans/aster-boundaries/stages.md`, outside this repository's repeatable CI. Several personal helpers and token isolation are current behavior. |
+| Shared AI models | `shared-model-use.feature`, `shared-model-authority.feature` | Local grants have tests. The encrypted admin registry, group/role grants, per-user/notebook selection, and first-request revocation pass disposable PostgreSQL and fake HTTPS IdP/model checks. Live Authentik read-after-write revocation and production activation remain open. |
+| Private notebook chat | `private-conversations.feature`, `conversation-storage.feature` | Local router checks cover private history. Storage delegation remains a separate database check. A manual Build-host check is recorded in the platform stage record; it is not a repo test. |
 | Identity, sessions, audit, UI, controller and TUI | Existing owner `.feature` files | Mixed binding. The handbook's test guide must identify the runner for each contract before calling it automated. |
 | Deployment and contribution | `repo-setup.feature`, chart/Compose/live recipes | Repository and selected live checks exist. These are not a substitute for an installation, backup, upgrade, and contributor guide. |
 

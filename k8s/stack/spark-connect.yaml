@@ -43,6 +43,7 @@ spec:
         securityContext: {fsGroup: 185}
         containers:
           - name: spark-kubernetes-driver
+            readinessProbe: {tcpSocket: {port: 15002}, periodSeconds: 5}
             image: docker.io/apache/spark:4.1.3@sha256:bf9d035a7c32a8ca46aa58d6348182ffd7d2dff6409206ecfbb3915ff1fef211
             resources:
               requests: {cpu: 500m, memory: 1Gi}

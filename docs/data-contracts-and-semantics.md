@@ -23,6 +23,20 @@ not runtime inputs or executable Cube models; their precise proposed integration
 and official Cube evidence are documented with the fixtures. Live dev-login Alice
 has no verified team membership; a fixture is not an activated demo configuration.
 
+### Reading semantic coverage
+
+The [catalog inventory](../crates/server/src/semantic-coverage.feature)
+shows which top-level ODCS fields contain a `semanticType` or `transformLogic`
+declaration. For example, if only `net` has a measure annotation, the row lists
+`net` alongside the physical and contract statuses. A nested annotation
+identifies its containing top-level field. `ListCatalogInventory` returns
+these names in `semantics.fields`, sorted and deduplicated across the
+caller's admitted bindings. Uncovered entries show no names.
+
+These are contract field names. They establish neither complete semantic
+coverage nor a match to observed columns. Query authorization remains
+`not_evaluated`.
+
 ## Contract-first manual review (S7)
 
 `/catalog` presents the physical inventory and a separately labelled admitted
@@ -157,9 +171,10 @@ Use a real authenticated session in an OIDC deployment. The output for `odcs`
 suggests `contracts/<table>.yaml`; `cube` suggests
 `model/cubes/<table>.yml`. The [core contract](../crates/core/features/semantic-models.feature)
 and [data-contract scenarios](../crates/core/features/data-contracts.feature)
-run in the core Cucumber tests. The
-[server contract scenarios](../crates/server/features/contracts.feature) are
-still tagged `@unautomated`.
+run in the core Cucumber tests. Server tests exercise [file loading](../crates/server/src/contract-file-loading.feature),
+[contract pages](../crates/server/src/contract-pages.feature) and [credential redaction](../crates/server/src/contract-visibility.feature).
+The [prompt isolation checks](../crates/server/src/contract-grounding.feature) verify that SQL text alone cannot authorize sharing a contract with a helper.
+
 # S2 compiled intake (r9)
 
 S2 RV intake limits (conservative first-release bounds): manifest and bindings

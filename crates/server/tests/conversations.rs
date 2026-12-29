@@ -209,6 +209,203 @@ async fn rpc(app: &Router, method: &str, who: &str, role: &str, body: Value) -> 
     )
 }
 #[tokio::test]
+async fn conversation_limits_preserve_history() {
+    let (app, _, task) = setup().await;
+    let send = |prompt: &str, revision: &str| json!({"notebook":"sales","helper":"go","prompt":prompt,"expectedRevision":revision});
+    let (status, saved) = rpc(&app, "SendMessage", "alice", "editor", send("first", "0")).await;
+    assert_eq!(status, 200);
+    for prompt in ["x".repeat(8193), "oversized-reply".into()] {
+        assert_eq!(
+            rpc(&app, "SendMessage", "alice", "editor", send(&prompt, "1"))
+                .await
+                .0,
+            400
+        );
+        let (status, history) = rpc(
+            &app,
+            "GetConversation",
+            "alice",
+            "editor",
+            json!({"notebook":"sales"}),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(history["messages"], saved["messages"]);
+        assert_eq!(history["revision"], "1");
+    }
+    task.abort();
+
+    // Fill the actual store to each boundary, then reject a whole extra exchange.
+    let store = InMemoryConversations::default();
+    for (notebook, turns, bytes) in [("count", 100, 1), ("bytes", 16, 8192)] {
+        let message = |role: &str| ChatMessage {
+            role: role.into(),
+            content: "x".repeat(bytes),
+            helper: "go".into(),
+            mcp_connections: vec![],
+            skill_dependencies: None,
+            contract_dependencies: None,
+            catalog_dependencies: None,
+        };
+        for revision in 0..turns {
+            store
+                .append(
+                    "alice",
+                    notebook,
+                    revision,
+                    message("user"),
+                    message("assistant"),
+                )
+                .await
+                .unwrap();
+        }
+        let before = store.get("alice", notebook).await.unwrap();
+        let error = store
+            .append(
+                "alice",
+                notebook,
+                turns,
+                message("user"),
+                message("assistant"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, CoreError::Invalid(_)));
+        let after = store.get("alice", notebook).await.unwrap();
+        assert_eq!(json!(before), json!(after));
+    }
+}
+
+#[tokio::test]
+async fn personal_revocation_blocks_saved_turn_but_preserves_owner_cleanup() {
+    let (state, seen, task) = fixture(
+        Arc::new(InMemoryConversations::default()),
+        CatalogRegistry::new(),
+        vec![],
+    )
+    .await;
+    let registry = state.llm.clone();
+    let url = registry.get("alice", "go").await.unwrap().unwrap().base_url;
+    let app = app(Arc::new(state));
+    let registration =
+        |id: &str| json!({"id":id,"baseUrl":url,"model":"private","token":"fixture-token"});
+    let (status, saved) = rpc(
+        &app,
+        "PutPersonalModel",
+        "alice",
+        "editor",
+        registration("mine"),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    let send = |revision: &str| json!({"notebook":"sales","helper":saved["ref"],"prompt":"review","expectedRevision":revision});
+    assert_eq!(
+        rpc(&app, "SendMessage", "alice", "editor", send("0"))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let (status, policy) = rpc(
+        &app,
+        "PutPersonalModelPolicy",
+        "admin",
+        "admin",
+        json!({"expectedRevision":"0","subjects":[]}),
+    )
+    .await;
+    assert_eq!(status, 200, "{policy}");
+    for id in ["mine", "another"] {
+        assert_eq!(
+            rpc(
+                &app,
+                "PutPersonalModel",
+                "alice",
+                "editor",
+                registration(id)
+            )
+            .await
+            .0,
+            403
+        );
+    }
+    assert_eq!(
+        rpc(&app, "SendMessage", "alice", "editor", send("1"))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(registry.get("alice", "mine").await.unwrap().is_some());
+    assert_eq!(
+        rpc(
+            &app,
+            "DeletePersonalModel",
+            "alice",
+            "editor",
+            json!({"id":"mine"})
+        )
+        .await
+        .0,
+        200
+    );
+    assert!(registry.get("alice", "mine").await.unwrap().is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn conversations_isolate_owner_and_notebook() {
+    let (app, _, task) = setup().await;
+    let (status, turn) = rpc(&app, "SendMessage", "alice", "editor",
+        json!({"notebook":"sales","helper":"go","prompt":"Remember revenue","expectedRevision":"0"})).await;
+    assert_eq!(status, 200, "{turn}");
+    assert_eq!(turn["messages"].as_array().unwrap().len(), 2);
+    for (who, notebook) in [("bob", "sales"), ("alice", "other")] {
+        let (status, other) = rpc(
+            &app,
+            "GetConversation",
+            who,
+            "editor",
+            json!({"notebook":notebook}),
+        )
+        .await;
+        assert_eq!(status, if who == "bob" { 403 } else { 200 });
+        assert!(other
+            .get("messages")
+            .is_none_or(|m| m.as_array().unwrap().is_empty()));
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn notebook_history_is_local_and_upstream_attempts_are_isolated() {
+    let (app, seen, task) = setup().await;
+    let (status, first) = rpc(
+        &app,
+        "SendMessage",
+        "alice",
+        "editor",
+        json!({"notebook":"sales","helper":"go","prompt":"Remember this","expectedRevision":"0"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{first}");
+    let (status, next) = rpc(&app,"SendMessage","alice","editor",
+        json!({"notebook":"sales","session":first["id"],"helper":"go","prompt":"Continue","expectedRevision":"1"})).await;
+    assert_eq!(status, 200, "{next}");
+    assert_eq!(next["id"], first["id"]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1]["messages"][1]["content"], "Remember this");
+    assert_eq!(seen[1]["messages"][2]["role"], "assistant");
+    assert_ne!(seen[0]["_session"], seen[1]["_session"]);
+    for request in seen.iter() {
+        assert_ne!(request["_session"], "forged-browser-session");
+        assert_ne!(request["_session"], first["id"]);
+    }
+    task.abort();
+}
+
+#[tokio::test]
 async fn conversations_replay_private_history_and_reject_failed_or_stale_turns() {
     let (app, seen, task) = setup().await;
     let (status, first) = rpc(
@@ -256,20 +453,6 @@ async fn conversations_replay_private_history_and_reject_failed_or_stale_turns()
         assert!(messages
             .iter()
             .any(|m| m["role"] == "assistant" && m["content"] == "Use SELECT 42 AS answer."));
-    }
-    for (who, notebook) in [("bob", "sales"), ("alice", "other")] {
-        let (status, other) = rpc(
-            &app,
-            "GetConversation",
-            who,
-            "editor",
-            json!({"notebook":notebook}),
-        )
-        .await;
-        assert_eq!(status, if who == "bob" { 403 } else { 200 });
-        assert!(other
-            .get("messages")
-            .is_none_or(|m| m.as_array().unwrap().is_empty()));
     }
     let (status, _) = rpc(&app, "SendMessage", "alice", "editor", send("stale", "0")).await;
     assert_eq!(status, 409);
@@ -438,11 +621,7 @@ impl Catalog for OrdersCatalog {
     }
 }
 
-/// The reference material the question earns is retrieval-scoped: it names the
-/// table, carries only the admitted catalog's live schema, and
-/// stays out of an unrelated turn.
-#[tokio::test]
-async fn chat_grounding_carries_admitted_schema_without_unadmitted_contracts() {
+async fn orders_fixture() -> (Router, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>) {
     let mut catalogs = CatalogRegistry::new();
     catalogs.register(Arc::new(OrdersCatalog {
         id: CatalogId::new("polaris"),
@@ -464,12 +643,38 @@ schema:
 "#,
     )
     .unwrap();
-    let (app, seen, task) = setup_with(
+    setup_with(
         Arc::new(InMemoryConversations::default()),
         catalogs,
         vec![contract],
     )
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn cell_context_includes_sql_without_implicit_contract_material() {
+    let (app, seen, task) = orders_fixture().await;
+    let sql = "SELECT order_id FROM orders";
+    let (status, turn) = rpc(&app,"SendMessage","alice","editor",
+        json!({"notebook":"sales","cell":"q1","helper":"go","prompt":"Explain orders","context":sql,"expectedRevision":"0"})).await;
+    assert_eq!(status, 200, "{turn}");
+    let seen = seen.lock().unwrap();
+    let messages = &seen[0]["messages"];
+    assert!(messages[1]["content"].as_str().unwrap().contains(sql));
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains("catalog table sales.orders"));
+    assert!(system.contains("total decimal(12,2)"));
+    assert!(!system.contains("one row per order"));
+    assert!(!system.contains("cubes:") && !system.contains("measures:"));
+    task.abort();
+}
+
+/// The reference material the question earns is retrieval-scoped: it names the
+/// table, carries only the admitted catalog's live schema, and
+/// stays out of an unrelated turn.
+#[tokio::test]
+async fn chat_grounding_carries_admitted_schema_without_unadmitted_contracts() {
+    let (app, seen, task) = orders_fixture().await;
     let (status, turn) = rpc(
         &app,
         "SendMessage",
@@ -516,10 +721,13 @@ async fn cell_conversations_are_scoped_to_their_cell() {
         "SendMessage",
         "alice",
         "editor",
-        json!({"notebook":"sales","helper":"go","prompt":"notebook secret","expectedRevision":"0"}),
+        json!({"notebook":"sales","helper":"go","prompt":"quarterly revenue","expectedRevision":"0"}),
     )
     .await;
     assert_eq!(status, 200, "{turn}");
+    let (status, other) = rpc(&app, "SendMessage", "alice", "editor",
+        json!({"notebook":"sales","cell":"q2","helper":"go","prompt":"sandwich recipe","expectedRevision":"0"})).await;
+    assert_eq!(status, 200, "{other}");
     let (status, cell) = rpc(
         &app,
         "GetConversation",
@@ -566,15 +774,50 @@ async fn cell_conversations_are_scoped_to_their_cell() {
     assert_eq!(status, 200, "{other}");
     assert_eq!(
         other["messages"].as_array().map_or(0, Vec::len),
-        0,
+        2,
         "{other}"
     );
+    assert!(other.to_string().contains("sandwich recipe"));
+    assert!(!other.to_string().contains("which orders?"));
+    assert!(notebook.to_string().contains("quarterly revenue"));
+    let (status, saved) = rpc(
+        &app,
+        "GetConversation",
+        "alice",
+        "editor",
+        json!({"notebook":"sales","cell":"q1"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["messages"], turn["messages"]);
+    assert_eq!(saved["messages"].as_array().unwrap().len(), 2);
     {
         let seen = seen.lock().unwrap();
-        let request = serde_json::to_string(&seen[1]).unwrap();
+        let request = serde_json::to_string(&seen[2]).unwrap();
         assert!(request.contains("which orders?"), "{request}");
-        assert!(!request.contains("notebook secret"), "{request}");
+        assert!(!request.contains("sandwich recipe"), "{request}");
+        assert!(!request.contains("quarterly revenue"), "{request}");
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn oversized_cell_prompt_never_creates_an_exchange() {
+    let (app, seen, task) = setup().await;
+    let (status, _) = rpc(&app, "SendMessage", "alice", "editor",
+        json!({"notebook":"sales","cell":"q1","helper":"go","prompt":"x".repeat(8193),"expectedRevision":"0"})).await;
+    assert_eq!(status, 400);
+    assert!(seen.lock().unwrap().is_empty());
+    let (status, saved) = rpc(
+        &app,
+        "GetConversation",
+        "alice",
+        "editor",
+        json!({"notebook":"sales","cell":"q1"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(saved["messages"].as_array().is_none_or(Vec::is_empty));
     task.abort();
 }
 
@@ -587,7 +830,7 @@ async fn skill_versions_remain_pinned_until_explicit_upgrade() {
         "alice",
         "editor",
         json!({
-            "title":"SQL review", "instructions":"SKILL_VERSION_ONE", "expectedRevision":"0",
+            "title":"sql-review", "instructions":"SKILL_VERSION_ONE", "expectedRevision":"0",
             "references":[{"name":"guide.txt","content":"REFERENCE_ONE"}]
         }),
     )
@@ -611,7 +854,7 @@ async fn skill_versions_remain_pinned_until_explicit_upgrade() {
         .unwrap()
         .contains("SKILL_VERSION_ONE"));
     let (status, updated) = rpc(&app, "PutSkill", "alice", "editor", json!({
-        "id":skill["id"],"title":"SQL review","instructions":"SKILL_VERSION_TWO","expectedRevision":"1"
+        "id":skill["id"],"title":"sql-review","instructions":"SKILL_VERSION_TWO","expectedRevision":"1"
     })).await;
     assert_eq!(status, 200, "{updated}");
     let (status, inherited) = rpc(

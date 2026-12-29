@@ -1555,7 +1555,7 @@ mod tests {
         dir
     }
 
-    fn notebook(id: &str) -> Notebook {
+    pub(super) fn notebook(id: &str) -> Notebook {
         Notebook {
             context: None,
             id: id.into(),
@@ -2527,69 +2527,162 @@ mod draft_tests {
         );
     }
 
-    #[tokio::test]
-    async fn workspace_pull_is_fast_forward_only_and_preserves_dirty_or_diverged_files() {
-        let root = tempfile::tempdir().unwrap();
-        let remote = root.path().join("remote");
-        let origin = GitNotebookStore::open(&remote, "aster/alice/checkout/first").unwrap();
-        let mut notebook = Notebook {
-            engine: None,
-            context: None,
-            id: "one".into(),
-            title: "Base".into(),
-            cells: vec![],
-        };
-        origin.save(&notebook, "alice").await.unwrap();
-        let local = root.path().join("local");
-        let output = Command::new("git")
+    const BRANCH: &str = "aster/alice/checkout/first";
+
+    async fn pull_pair(root: &Path) -> (GitNotebookStore, GitNotebookStore) {
+        let remote = root.join("remote");
+        let origin = GitNotebookStore::open(&remote, BRANCH).unwrap();
+        origin
+            .save(&super::tests::notebook("sales"), "alice")
+            .await
+            .unwrap();
+        let local = root.join("local");
+        assert!(Command::new("git")
             .args(["clone", "--quiet"])
             .arg(&remote)
             .arg(&local)
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let store = GitNotebookStore::open(&local, "aster/alice/checkout/first").unwrap();
-        notebook.title = "Advanced".into();
-        let advanced = origin.save(&notebook, "alice").await.unwrap();
-        assert_eq!(
-            store
-                .pull_workspace_sync(remote.to_str().unwrap(), None)
-                .unwrap(),
-            advanced
-        );
-        assert_eq!(store.draft("one").await.unwrap().notebook.title, "Advanced");
-        notebook.title = "Local draft".into();
+            .status()
+            .unwrap()
+            .success());
+        (origin, GitNotebookStore::open(&local, BRANCH).unwrap())
+    }
+
+    async fn edit(store: &GitNotebookStore, sql: &str) -> String {
+        let mut draft = store.draft("sales").await.unwrap();
+        draft.notebook.cells[0].sql = sql.into();
         store
-            .save_draft(&notebook, Some(store.draft("one").await.unwrap().revision))
+            .save_draft(&draft.notebook, Some(draft.revision))
             .await
-            .unwrap();
-        assert!(store
-            .pull_workspace_sync(remote.to_str().unwrap(), None)
-            .is_err());
-        assert_eq!(
-            store.draft("one").await.unwrap().notebook.title,
-            "Local draft"
-        );
-        let local_head = store
-            .commit_drafts(vec!["one".into()], "Local".into())
+            .unwrap()
+            .revision
+    }
+
+    async fn advance(store: &GitNotebookStore, sql: &str) -> String {
+        edit(store, sql).await;
+        store
+            .commit_drafts(vec!["sales".into()], "Update sales".into())
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn clean_pull_refreshes_notebook_and_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let (origin, store) = pull_pair(root.path()).await;
+        let old = store.draft("sales").await.unwrap().revision;
+        let head = advance(&origin, "SELECT 2").await;
         assert_eq!(
             store
-                .pull_workspace_sync(remote.to_str().unwrap(), None)
+                .pull_workspace_sync(origin.dir.to_str().unwrap(), None)
                 .unwrap(),
-            local_head
+            head
         );
-        notebook.title = "Remote divergence".into();
-        origin.save(&notebook, "alice").await.unwrap();
-        assert!(store
-            .pull_workspace_sync(remote.to_str().unwrap(), None)
-            .is_err());
+        assert_eq!(store.git_status().await.unwrap().head, head);
+        let refreshed = store.draft("sales").await.unwrap();
+        assert_eq!(refreshed.notebook.cells[0].sql, "SELECT 2");
+        assert_ne!(refreshed.revision, old);
+        assert_eq!(
+            refreshed.revision,
+            origin.draft("sales").await.unwrap().revision
+        );
+    }
+
+    #[tokio::test]
+    async fn dirty_pull_retains_notebook_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let (origin, store) = pull_pair(root.path()).await;
+        let head = store.git_status().await.unwrap().head;
+        let draft = edit(&store, "SELECT 3").await;
+        advance(&origin, "SELECT 2").await;
+        assert!(
+            matches!(store.pull_workspace_sync(origin.dir.to_str().unwrap(), None),
+            Err(CoreError::Conflict(message)) if message.contains("commit drafts"))
+        );
+        assert_eq!(store.git_status().await.unwrap().head, head);
+        let retained = store.draft("sales").await.unwrap();
+        assert_eq!(retained.revision, draft);
+        assert_eq!(retained.notebook.cells[0].sql, "SELECT 3");
+    }
+
+    #[tokio::test]
+    async fn divergent_pull_requires_external_resolution() {
+        let root = tempfile::tempdir().unwrap();
+        let (origin, store) = pull_pair(root.path()).await;
+        let local_head = advance(&store, "SELECT 3").await;
+        let remote = origin.dir.to_str().unwrap();
+        assert_eq!(store.pull_workspace_sync(remote, None).unwrap(), local_head);
+        advance(&origin, "SELECT 2").await;
+        assert!(matches!(store.pull_workspace_sync(remote, None),
+            Err(CoreError::Conflict(message)) if message.contains("resolve externally")));
         assert_eq!(store.git_status().await.unwrap().head, local_head);
         assert_eq!(
-            store.draft("one").await.unwrap().notebook.title,
-            "Local draft"
+            store.draft("sales").await.unwrap().notebook.cells[0].sql,
+            "SELECT 3"
         );
+    }
+
+    #[tokio::test]
+    async fn autosave_and_commit_leave_upstream_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let (origin, store) = pull_pair(root.path()).await;
+        let base = origin.git_status().await.unwrap().head;
+        edit(&store, "SELECT 2").await;
+        let dir = store.dir.clone();
+        drop(store);
+        let reopened = GitNotebookStore::open(&dir, BRANCH).unwrap();
+        assert_eq!(
+            reopened.draft("sales").await.unwrap().notebook.cells[0].sql,
+            "SELECT 2"
+        );
+        assert_eq!(reopened.git_status().await.unwrap().head, base);
+        assert_eq!(origin.git_status().await.unwrap().head, base);
+        let commit = reopened
+            .commit_drafts(vec!["sales".into()], "Local save".into())
+            .await
+            .unwrap();
+        assert_ne!(commit, base);
+        assert_eq!(
+            reopened.get("sales").await.unwrap().cells[0].sql,
+            "SELECT 2"
+        );
+        assert_eq!(origin.git_status().await.unwrap().head, base);
+        assert_eq!(origin.get("sales").await.unwrap().cells[0].sql, "SELECT 1");
+    }
+
+    #[tokio::test]
+    async fn notebooks_share_one_authorized_checkout_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let store = GitNotebookStore::open(root.path(), BRANCH).unwrap();
+        store
+            .save(&super::tests::notebook("seed"), "alice")
+            .await
+            .unwrap();
+        let branch = "aster/alice/checkout/analysis";
+        let analysis = store.switch_workspace_branch(branch, true).await.unwrap();
+        assert!(analysis
+            .switch_workspace_branch("aster/bob/checkout/analysis", true)
+            .await
+            .is_err());
+        for id in ["sales", "costs"] {
+            analysis
+                .save_draft(&super::tests::notebook(id), None)
+                .await
+                .unwrap();
+            assert_eq!(analysis.git_status().await.unwrap().branch, branch);
+        }
+        analysis
+            .commit_drafts(vec!["sales".into(), "costs".into()], "Analysis".into())
+            .await
+            .unwrap();
+        for id in ["sales", "costs"] {
+            let path = format!("{id}.aster");
+            analysis
+                .git(&["show", &format!("{branch}:{path}")])
+                .unwrap();
+            assert!(analysis
+                .git(&["show", &format!("{BRANCH}:{path}")])
+                .is_err());
+        }
     }
 
     #[tokio::test]

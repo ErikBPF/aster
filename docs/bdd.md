@@ -63,9 +63,11 @@ Follow [the notebook journey](../crates/server/features/journey-notebooks.featur
 | [Local saves](../crates/server/src/notebook-local-transaction.feature) | [Git store steps](../crates/server/tests/support/git_transaction.rs) inspect commits, staging and locks in a separate process. |
 | [Team isolation](../crates/server/src/team-notebook-isolation.feature) and [private context](../crates/server/src/team-notebook-context.feature) | [Router steps](../crates/server/tests/support/team_isolation.rs) use local repositories, sessions and a loopback helper. Run `just team-browser-validation` to check Session and Personal requests in Chromium against controlled responses. |
 | [Team Sync](../crates/server/src/team-notebook-sync.feature) | [Router steps](../crates/server/tests/support/remote_sync.rs) compare each owner's local commit with the remote ref and recover a notebook in an independent clone. |
+| [Push-only Sync](../crates/server/src/notebook-remote-sync.feature) and [explicit Pull](../crates/core/src/workspace-checkout.feature) | `just bdd` checks the team route against an advanced remote ref. Local Git checkouts cover clean fast-forward, divergent histories and preservation of uncommitted edits. |
+| [Workspace repositories](../crates/server/src/workspace-repositories.feature) and [checkpoints](../crates/server/src/workspace-checkpoints.feature) | `just bdd-fixtures` checks durable registration, owner isolation, checkpoint restore and explicit PR creation with disposable PostgreSQL, loopback Git HTTPS, fixture hosting and a real browser. |
 | [Push recovery](../crates/server/src/sync-recovery.feature) and [repository ownership](../crates/server/src/team-repository-identity.feature) | `just notebook-sync-validation` checks concurrent ref changes, retries after a lost acknowledgement and duplicate repository IDs. |
-| [Credentials](../crates/server/tests/github-sync-credentials.feature) and [target verification](../crates/server/tests/team-target-verification.feature) | Run both `just github-app-adapter-validation` for mocked GitHub identity and loopback HTTPS and `just notebook-team-target-validation` for persisted versions and audit records. |
-| [UUID revocation](../crates/server/tests/team-membership-revocation.feature) | `just notebook-team-target-validation` selects `postgres_team_target_route_refreshes_membership_on_every_workspace_request` in [the native suite](../crates/server/tests/notebook_isolation.rs). Requires disposable PostgreSQL and uses a fixture identity provider. |
+| [Credentials](../crates/server/src/github-sync-credentials.feature) and [target verification](../crates/server/src/team-target-verification.feature) | Run both `just github-app-adapter-validation` for mocked GitHub identity and loopback HTTPS and `just notebook-team-target-validation` for persisted versions and audit records. |
+| [UUID revocation](../crates/server/src/team-membership-revocation.feature) | `just notebook-team-target-validation` selects `postgres_team_target_route_refreshes_membership_on_every_workspace_request` in [the native suite](../crates/server/tests/notebook_isolation.rs). Requires disposable PostgreSQL and uses a fixture identity provider. |
 
 Run `cargo test -p aster-server --test contracts -- --tags "@git-transaction or @team-isolation or @team-context or @team-sync"` for the 39 local examples. Production GitHub sync and live identity-provider behavior need separate evidence.
 
@@ -79,13 +81,42 @@ Aster reads the policy file at startup. Current group membership controls what e
 | [Admin and User](../crates/server/src/terraform-access.feature) | Inspect a read-only revision as Admin. Verify filtered choices as User, including direct requests and a conflicting grant in disposable PostgreSQL. |
 | [Compute](../crates/server/src/managed-access-compute.feature) | Keep catalog and target pairs together. An outage or unprotected binding blocks dispatch. Preferences and audit survive policy changes. |
 | [Personal helpers](../crates/server/src/managed-access-helpers.feature) | Capture an allowed chat. Refuse a different endpoint, SQL generation and compute without the corresponding grants. |
-| [Managed MCP](../crates/server/src/managed-mcp.feature) | Both profiles receive managed AI settings and cannot register connections. Check the hidden Connections tab and absence of registry fetches with `just ai-registry-browser`. The [legacy registration draft](../crates/server/features/ai-mcp-connections.feature) applies only outside managed mode. |
+| [Managed MCP](../crates/server/src/managed-mcp.feature) | Both profiles receive managed AI settings and cannot register connections. Check the hidden Connections tab and absence of registry fetches with `just ai-registry-browser`. The [legacy registration contract](../crates/server/src/mcp-access.feature) applies only outside managed mode. |
 | [Revocation](../crates/server/src/managed-access-replacement.feature) | Retain the session and private stores across router replacement. Retry saved choices and confirm a pending action after revocation. |
 | [Trino](../crates/server/tests/managed-access-trino.feature) | Use the [live route test](../crates/server/tests/trino_policy_live.rs) to verify the engine denies a fully qualified payroll read through the permitted sales catalog. |
 
 Run `cargo test --workspace --test contracts -- --tags @managed-access` in the project shell for the 15 local scenarios. The startup process and the in-process requests share policy bytes. The latter use verified session fixtures and a substitute identity provider. The [browser check](../tests/access-compute-browser.py) exercises the picker against controlled responses.
 
 Run `just trino-data-policy-validation` separately for the engine policy scenario. The [fixture](../tests/trino-data-policy.py) owns its containers and disposable credentials. It checks a permitted payroll read as the fixture administrator before testing Alice's denial. The managed router uses sales on east with polaris as the native catalog. Both REST and Connect must return permitted Iceberg rows and deny the cross-catalog query without returning payroll rows.
+
+## Local end-to-end environments
+
+Run these from the repository root inside `devenv shell`. Start with
+`just e2e-check` for checks of the launcher, manifest rendering and probe
+assertions without a cluster. A clean checkout downloads the locked Valkey
+chart through `just chart-lint`. Local `just ci` runs these checks through
+`just bdd-tooling`.
+
+| Command | Infrastructure and checks |
+|---|---|
+| `just e2e compute` | Build Aster locally and run [live backend checks](../tests/live-backends.sh) for Trino Gateway routing, Spark Connect, StarRocks, grants and audit. |
+| `just e2e catalog` | Run the existing Compose Delta prerequisite, then seed a new Polaris Iceberg table on RustFS. Compare [Aster browsing, ordered rows and snapshot IDs](../tests/e2e/catalog/probe.py) across Trino and Spark. This uses unprotected bindings. |
+| `just e2e benchmark` | Load the local server image, deploy [Authentik and benchmark Trino](../tests/e2e/benchmark/devspace.yaml), generate disposable identities, mount the pinned contracts and exercise the notebook browser flow. Reserve loopback ports 8080, 18090 and 19001. |
+
+The [launcher](../tests/e2e/run.sh) creates a private kubeconfig and a random
+Minikube profile per run. Compute and catalog share the development
+[DevSpace backend pipeline](../devspace.yaml). Allow 8 CPUs, 32 GiB RAM and
+outbound access to public images, Helm charts and Maven. Override resources
+with `ASTER_STACK_CPUS` and `ASTER_STACK_MEMORY` (MiB). Use rootless Podman
+or set `CONTAINER_ENGINE=docker` for a Docker daemon. Catalog also needs
+`docker compose`. On a rootless bridge without registry access, the launcher
+tries Podman's pasta helper inside the new node. It leaves host NAT unchanged.
+
+Success requires the suite and cleanup to finish. On cleanup failure use the
+printed recovery command for that profile. Cluster volumes and local test
+evidence are disposable. Download caches and the benchmark image may remain.
+These environments do not establish protected Spark delegation, storage
+denials, production access or completion of the draft contracts.
 
 ## Browser checks
 
@@ -137,15 +168,21 @@ Cargo dependency direction differs from the runtime arrows. Both adapters depend
 |---|---|---|
 | [Core](../crates/core/src/lib.rs) | [Rules, access, state and serialization](../crates/core/features) | Pure types and in-memory ports in [features.rs](../crates/core/tests/features.rs) |
 | [Server](../crates/server/src/lib.rs) | [HTTP, RPC, web, Git, AI and policy](../crates/server/features) | [Router harness](../crates/server/tests/contracts.rs), [proto](../proto/aster.proto) and separate browser tests |
-| [Catalogs](../crates/catalogs/src/lib.rs) | [Discovery and observations](../crates/catalogs/features) | [Provider fixtures](../crates/catalogs/tests) exercise actual adapter requests |
-| [Engines](../crates/engines/src/lib.rs) | [Execution and pool behavior](../crates/engines/features) | [Backend tests](../crates/engines/tests) exercise credentials and data policy |
-| [Controller](../crates/controller/src/main.rs) | [Reconciliation](../crates/controller/features) | Observe health snapshots and retention in disposable PostgreSQL |
-| [TUI](../crates/tui/src/main.rs) | [Terminal workflows](../crates/tui/features) | Drive client state locally and check wire compatibility with the server |
-| [Repository](../features) | Tooling, charts and stack | [Shell, Python and live checks](api-and-tests.md) |
+| [Catalogs](../crates/catalogs/src/lib.rs) | [Discovery and observations](../crates/catalogs/src) | [Provider fixtures](../crates/catalogs/tests) exercise actual adapter requests |
+| [Engines](../crates/engines/src/lib.rs) | [Execution and pool behavior](../crates/engines/src/query-routing.feature) | [Backend tests](../crates/engines/tests) exercise credentials and data policy |
+| [Controller](../crates/controller/src/main.rs) | [Reconciliation](../crates/controller/src/controller-reconcile.feature) | Observe health snapshots and retention in disposable PostgreSQL |
+| [TUI](../crates/tui/src/main.rs) | [Terminal workflows](../crates/tui/src/terminal-client.feature) | Drive client state locally and check wire compatibility with the server |
+| [Repository](../justfile) | Tooling, charts and stack | [Shell, Python and live checks](api-and-tests.md) |
 
 ## From the definition to the test
 
 The [session interface](../crates/core/src/state.rs) and [session contract](../crates/core/src/session-state.feature) share a directory. The [core runner](../crates/core/tests/features.rs) also runs existing contracts in [features](../crates/core/features). Within the server, follow [browser binding](../crates/server/src/oidc-browser-binding.feature) to the [OIDC steps](../crates/server/tests/support/oidc_browser.rs), or [image isolation](../crates/server/src/catalog-assets-isolation.feature) to [catalog steps](../crates/server/tests/support/catalog_assets.rs). The [legacy namespace example](../crates/server/src/catalog-legacy-navigation.feature) exercises the tree and detail requests in the same router harness.
+
+The workspace gate runs native cases alongside Cucumber, including Chromium checks in the project shell.
+For focused checks run `just notebook-ai-browser` for [editing](../crates/server/assets/notebook-editing.feature),
+`just legacy-engine-browser` for autosave and [cell controls](../crates/server/assets/notebook-cell-controls.feature),
+or `just catalog-navigation-browser` for [catalog navigation](../crates/server/assets/catalog-navigation-ui.feature).
+These use disposable fixtures. They do not establish live provider access.
 
 Use the [placement guide](../CONTRIBUTING.md#where-behavior-contracts-live) for component, module and implementation files. Run `just bdd-explore` after a move. Search for the scenario title and check that its path occurs once.
 
@@ -183,10 +220,12 @@ The [map test](../crates/server/tests/behavior_map.rs) parses Gherkin through Cu
 - **module** uses `@contract @flow-<name>` on detailed features. This execution lane includes every non-journey Cucumber contract, regardless of placement level. The current Cucumber runners cover core and server. Each current flow needs both. A new owner needs a real runner, workspace registration and an update to the map check.
 - **tooling-bound** links a chart or Terraform scenario to one `@test-<name>`. Run `just managed-deployment-validation` for these cases. The [fixture](../tests/managed-deployment.py) compares the index to its fixed test list. `just bdd` alone cannot establish a Terraform or Helm result.
 - **rust-bound** scenarios use `@contract @native @flow-<name>` on the feature and one `@test-<exact libtest name>` per scenario. The generated list links each scenario to a unique Rust test. Both `just bdd` and `just ci` require a single passing result for every listed name. Include its Cargo target in the BDD recipe. Browser and MCP checks use the server Cucumber runner, which verifies each fixture's individual success marker.
-- **rust** and **tooling** have separately named tests. Inspect their assertions before crediting individual examples. **postgres** uses `just db-search-path-check`, `just notebook-team-target-validation` and `just metadata-bootstrap` for disposable database checks. **live** requires the backend stack. Neither external lane runs in the default workspace suite.
+- **repository-bound** uses `@contract @native @tooling` and one `@test-<name>` per scenario. `just bdd-tooling` compares the complete set of `TOOLING_PASS` results against the index. It runs locally in `just ci`. The [workflow](../.github/workflows/test.yml) leaves container and kubeconform checks local. Chart validation skips only ServiceMonitor in two optional renders because the Kubernetes schemas exclude this custom resource.
+- **e2e-bound** uses `@native @e2e` and a named checkpoint per scenario. The launcher compares the completed cases with the index. Run `just e2e compute` for the live backend contract, `just e2e catalog` for shared Iceberg identity and `just e2e benchmark` for persistent notebooks.
+- **fixture-bound** adds `@fixture` to a native contract. Run `just bdd-fixtures` with Podman, Docker Compose and the project shell. The runner checks each indexed test name against completed checks, including disposable PostgreSQL, Valkey, Spark Connect, Polaris with Delta, and the Trino policy stack on loopback. It also builds the [Compose stack](../compose-startup.feature) in a disposable project, probes the server and exercises browser and Git handoffs. The Spark client downloads its pinned Maven dependencies into a disposable cache. Image downloads may be required. These checks run separately from `just bdd` and do not establish production permissions.
 - **draft** lacks a Gherkin binding. Equivalent unit tests may already exist. The [migration list](../tests/bdd-backlog.txt) records the existing files outside direct Cucumber execution by content digest. A changed file requires migration. Delete its entry when bound. Never regenerate the list to hide a failure.
 
-For quick feedback use `cargo test -p aster-server --test contracts -- --tags @journey`. A filtered run can select zero scenarios or override normal selection. Inspect the summary and always run the unfiltered gate. Workspace CI includes the inventory and both Cucumber binaries. The tag link establishes ownership. Review the actual assertions for semantic agreement. The [execution check](../tests/check-bdd.sh) compares the complete summary counts to the index. A successful `just bdd` covers bound cases. Run `just bdd-complete` to check the stronger requirement that no feature remains outside the bindings.
+For quick feedback use `cargo test -p aster-server --test contracts -- --tags @journey`. A filtered run can select zero scenarios or override normal selection. Inspect the summary and always run the unfiltered gate. Workspace CI includes the inventory and both Cucumber binaries. The tag link establishes ownership. Review the actual assertions for semantic agreement. The [execution check](../tests/check-bdd.sh) compares the complete summary counts to the index. A successful `just bdd` covers Cucumber and Rust bindings. Run `just bdd-complete` to check the stronger requirement that no feature remains outside the bindings.
 
 ## Why this workflow
 

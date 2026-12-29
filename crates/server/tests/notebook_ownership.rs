@@ -966,7 +966,7 @@ async fn response_json(response: Response<Body>) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn notebook_context_controls_execution_audit_and_legacy_client_saves() {
+async fn notebook_context_controls_execution_and_audit() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
     let audit = Arc::new(InMemoryAudit::new());
     let fixture = fixture_configured(false, |state| {
@@ -1008,7 +1008,7 @@ async fn notebook_context_controls_execution_audit_and_legacy_client_saves() {
     )
     .await;
     assert_eq!(created.status(), StatusCode::OK);
-    let mut revision = response_json(created).await["content_revision"]
+    let revision = response_json(created).await["content_revision"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1061,11 +1061,58 @@ async fn notebook_context_controls_execution_audit_and_legacy_client_saves() {
                 && r.schema.as_deref() == Some("sales.eu"))
     );
     let events = audit.events().await.unwrap();
+    assert_eq!(events.iter().filter(|event| event.ok).count(), 2);
     assert!(events
         .iter()
         .filter(|e| e.ok)
         .all(|e| e.catalog.as_deref() == Some("warehouse")
             && e.schema.as_deref() == Some("sales.eu")));
+    document["context"] = json!({});
+    let cleared = call(
+        &fixture.app,
+        "PUT",
+        "/api/notebooks/scope",
+        "alice",
+        "editor",
+        Some(("if-match", format!("\"{revision}\""))),
+        document,
+    )
+    .await;
+    assert_eq!(cleared.status(), StatusCode::OK);
+    let response = call(
+        &fixture.app,
+        "POST",
+        "/api/query",
+        "alice",
+        "editor",
+        None,
+        json!({"notebook":"scope","cell":"c1","sql":"SELECT 1"}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn legacy_saves_preserve_notebook_context() {
+    let fixture = fixture().await;
+    let mut document = json!(notebook("scope", "SELECT 1"));
+    document["context"] = json!({"catalog_context":"warehouse","schema":"sales.eu"});
+    let created = call(
+        &fixture.app,
+        "PUT",
+        "/api/notebooks/scope",
+        "alice",
+        "editor",
+        Some(("if-none-match", "*".into())),
+        document.clone(),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let mut revision = response_json(created).await["content_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     for rpc in [false, true] {
         let mut old = document.clone();
         old.as_object_mut().unwrap().remove("context");
@@ -1140,18 +1187,22 @@ async fn notebook_context_controls_execution_audit_and_legacy_client_saves() {
     )
     .await;
     assert_eq!(cleared.status(), StatusCode::OK);
-    let response = call(
+    let read = call(
         &fixture.app,
-        "POST",
-        "/api/query",
+        "GET",
+        "/api/notebooks/scope",
         "alice",
         "editor",
         None,
-        json!({"notebook":"scope","cell":"c1","sql":"SELECT 1"}),
+        json!({}),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(calls.lock().unwrap().len(), 2);
+    assert_eq!(read.status(), StatusCode::OK);
+    let result = response_json(read).await;
+    assert_eq!(
+        result["context"],
+        json!({"catalog_context":null,"schema":null})
+    );
 }
 
 #[tokio::test]

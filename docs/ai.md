@@ -160,8 +160,8 @@ the cell panel at 28.1 percent of the cell against a 30 percent ceiling. The
 is bound to those router checks. A manual Build-host check of
 `deepseek-go` and saved history is recorded in the platform stage record, not
 run by this repository's CI. The
-[conversation Gherkin file](../crates/server/features/conversations.feature)
-is `@unautomated` despite these independent checks.
+[private conversation checks](../crates/server/src/private-conversations.feature) cover the router.
+Run `just bdd-fixtures` for [storage](../crates/server/src/conversation-storage.feature).
 
 ## Authorized ODCS-first assistance (S5 candidate)
 
@@ -270,8 +270,8 @@ With `ASTER_SHARED_MODEL_USE_ENABLED=1` and the current-identity authority
 configured, models appear only for authorized users under
 scope-qualified `shared/<id>` references. Generation checks current identity and
 grants again; a saved selection cannot bypass revocation. The
-[shared-model contract](../crates/server/features/shared-ai-models.feature)
-retains its explicit automation boundaries. Deployment-specific identity
+[shared-model authority](../crates/server/src/shared-model-authority.feature) and
+[storage](../crates/server/src/shared-model-storage.feature) contracts cover these boundaries. Deployment-specific identity
 revocation still requires validation against the configured identity service.
 
 ## Versioned skills

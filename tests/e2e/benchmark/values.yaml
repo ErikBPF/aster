@@ -1,0 +1,3 @@
+server:
+  identity:
+    clientSecretSecretName: aster-authentik-demo-client

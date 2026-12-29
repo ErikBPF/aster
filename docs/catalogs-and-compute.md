@@ -303,7 +303,9 @@ disabled until a live Delta read and storage policy are validated.
 3.5.6 fixture: an S3 Delta log exists before Generic Table registration,
 the Polaris-qualified read fails before registration, then returns two exact
 rows and a third row after a Delta append. Generic list/load and data reads
-are checked separately. This is a compatible standalone Spark client result;
+are checked separately. The [row-read fixture](../crates/catalogs/src/registered-delta-reads.feature)
+also requires a denied storage read after successful registration when the
+client lacks working storage credentials. This is a standalone Spark client result;
 it does not prove Aster's Spark Connect 4.1.3 path, per-user backend policy or
 storage denial. Runtime generic browsing stays disabled for those reasons.
 
@@ -312,10 +314,13 @@ also requires the catalog or engine to enforce each caller's data permissions
 with no shared privileged fallback. Application routing alone cannot stop
 fully qualified SQL from reaching other catalogs when a backend uses shared
 privileged credentials. The [Polaris Delta contract](../crates/catalogs/features/polaris-generic-tables.feature)
-separates generic registration/browsing from a real Delta row read. A shared
-Iceberg table browsed through Polaris and read by both Trino and Spark follows
-that evaluation. Those full contracts remain `@unautomated` drafts; the
-configured local manifests and application routing are not completed proof.
+still requires hiding and refusing incompatible compute.
+
+Run `just e2e catalog` to check [shared Iceberg identity](../tests/e2e/catalog/shared-iceberg.feature).
+After the Delta fixture succeeds, a fresh DevSpace stack seeds a two-row
+Iceberg table in Polaris. Aster lists the table, and both Trino and Spark
+must return its current snapshot ID and the same ordered rows. These
+unprotected local credentials cannot establish per-user isolation.
 
 ## Inspect a table
 

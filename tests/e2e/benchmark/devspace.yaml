@@ -1,0 +1,17 @@
+version: v2beta1
+name: aster-benchmark-e2e
+localRegistry:
+  enabled: false
+deployments:
+  identity:
+    namespace: aster-authentik
+    kubectl:
+      manifests: [identity.yaml]
+  benchmark:
+    namespace: aster
+    kubectl:
+      manifests: [trino.yaml]
+pipelines:
+  deploy:
+    run: |-
+      create_deployments identity benchmark

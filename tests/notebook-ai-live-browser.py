@@ -35,6 +35,7 @@ with sync_playwright() as pw:
     for _ in range(2):
         page.locator('.add-cell-bottom').click()
     expect(page.locator('.cell')).to_have_count(2)
+    expect(page.locator('.cell').last).to_have_attribute('data-kind', 'sql')
     first = page.locator('.cell').first
     original_ids = page.locator('.cell').evaluate_all('(cells) => cells.map(c => c.dataset.id)')
     first.hover()
@@ -47,6 +48,9 @@ with sync_playwright() as pw:
     expect(inserted).to_have_attribute('data-kind', 'markdown')
     expect(inserted.locator('.cell-type')).to_have_text('Markdown')
     assert page.evaluate('currentCell.dataset.id') == inserted.get_attribute('data-id'), 'insertion left current cell pointing at preceding content'
+    assert page.locator('.cell').nth(2).get_attribute('data-id') == original_ids[1]
+    expect(inserted.locator('.md-preview')).to_be_visible()
+    print('PASS insert_between_cells')
     inserted.locator('[data-action=md-toggle]').click()
     inserted.locator('.editor').fill('SELECT 1')
     inserted.locator('[data-action=up]').focus()
@@ -59,7 +63,11 @@ with sync_playwright() as pw:
     expect(page.locator('.cell').last).to_have_attribute('data-id', inserted_id)
     page.locator('.cell').last.get_by_role('button', name='Move cell up', exact=True).click()
     inserted.get_by_role('button', name='Cell actions', exact=True).click()
+    expect(inserted.locator('.cell-id')).to_be_visible()
+    for action in ['up', 'down', 'run', 'ai']:
+        expect(inserted.locator(f'[data-action={action}]')).to_be_visible()
     inserted.get_by_role('button', name='Delete cell', exact=True).click()
+    print('PASS secondary_cell_actions')
     assert page.locator('.cell').evaluate_all('(cells) => cells.map(c => c.dataset.id)') == original_ids
     page.locator('#notebook-data').get_by_role('button', name=re.compile(r'^Data:')).click()
     expect(page.locator('#notebook-data').get_by_role('searchbox', name='Search catalogs', exact=True)).to_be_visible()
@@ -70,6 +78,7 @@ with sync_playwright() as pw:
     schema.select_option('warehouse.sales')
     page.locator('#notebook-data').get_by_role('searchbox', name='Search schemas', exact=True).fill('finance')
     expect(schema).to_have_value('warehouse.sales')
+    expect(schema.locator('option:checked')).to_contain_text('warehouse.sales')
     assert schema.locator('option[value="warehouse.sales"]').evaluate('(o) => o.hidden')
     before = schema.input_value()
     page.keyboard.press('Escape')
@@ -82,6 +91,7 @@ with sync_playwright() as pw:
     expect(page.locator('#notebook-data .data-status')).to_contain_text('Schema cleared after catalog change.')
     expect(page.locator('#notebook-data .data-status')).to_contain_text('Schema access denied.')
     page.keyboard.press('Escape')
+    print('PASS retain_data_context')
     compute = page.get_by_role('button', name=re.compile(r'^Compute:'))
     compute.click()
     page.locator('#notebook-engine').select_option('compute-a')
@@ -162,7 +172,8 @@ with sync_playwright() as pw:
     page.locator('#chat-prompt').fill('write a mock note')
     page.locator('#chat-send').click()
     expect(chat.get_by_role('button',name='Confirm action',exact=True)).to_be_visible(timeout=15000)
-    expect(chat.locator('.notebook-tool-confirmation pre')).to_contain_text('write')
+    expect(chat.locator('.notebook-tool-confirmation pre')).to_have_text('donsetch\nwrite\n{}')
+    print('PASS notebook_tool_confirmation')
     page.reload()
     page.locator('#chat-toggle').click()
     expect(chat.get_by_role('button',name='Confirm action',exact=True)).to_be_visible()
@@ -225,6 +236,7 @@ with sync_playwright() as pw:
         with page.expect_response('**/aster.v1.Aster/NewConversation') as created:
             chat.get_by_role('button',name='Start a new session',exact=True).click()
         page.wait_for_function('id => activeChatSession === id',arg=created.value.json()['id'])
+    notebook_before=page.locator('.editor').evaluate_all('areas => areas.map(e => e.value)')
     sessions=rpc('ListConversations',{'notebook':'sales'})['sessions']
     active=page.evaluate('activeChatSession')
     inactive=next(item for item in sessions if item['id']!=active)
@@ -257,13 +269,21 @@ with sync_playwright() as pw:
     page.unroute('**/aster.v1.Aster/ListConversations')
     expect(target).to_have_count(0)
     expect(page.locator('#chat-prompt')).to_have_value('Keep this unsent draft')
-    for item in rpc('ListConversations',{'notebook':'sales'}).get('sessions',[]):
+    target=chat.locator('.session-delete[data-session-id="'+active+'"]')
+    page.once('dialog',lambda dialog:dialog.accept())
+    target.click()
+    expect(target).to_have_count(0)
+    page.wait_for_function('old => activeChatSession && activeChatSession !== old',arg=active)
+    remaining=rpc('ListConversations',{'notebook':'sales'})['sessions']
+    assert active not in [item['id'] for item in remaining]
+    for item in remaining:
         target=chat.locator('.session-delete[data-session-id="'+item['id']+'"]')
         page.once('dialog',lambda dialog:dialog.accept())
         target.click()
         expect(target).to_have_count(0)
     assert not rpc('ListConversations',{'notebook':'sales'}).get('sessions')
     expect(page.locator('#chat-prompt')).to_have_value('')
+    assert page.locator('.editor').evaluate_all('areas => areas.map(e => e.value)')==notebook_before
     page.reload();page.locator('#chat-toggle').click()
     expect(chat.locator('.session-delete')).to_have_count(0)
     assert not rpc('ListConversations',{'notebook':'sales'}).get('sessions')
@@ -281,6 +301,18 @@ with sync_playwright() as pw:
     assert page.evaluate('activeChatSession') != other_tab['id'], 'fresh draft joined another tab session'
     assert not rpc('GetConversation',{'notebook':'sales','session':other_tab['id']}).get('messages')
     assert len(rpc('ListConversations',{'notebook':'sales'})['sessions'])==2
+    print('PASS delete_session_preserves_notebook')
+    newest=page.evaluate('activeChatSession')
+    page.reload()
+    page.locator('#chat-toggle').click()
+    tabs=chat.locator('#chat-sessions [role=tab]')
+    expect(tabs).to_have_count(2)
+    expect(tabs.first).to_have_attribute('aria-selected','true')
+    assert page.evaluate('activeChatSession')==newest
+    expect(tabs.last.locator('.chat-session-phrase')).to_have_text('New session')
+    expect(tabs.last.locator('.chat-session-date')).to_have_text(re.compile(r'\d'))
+    expect(chat.locator('#chat-sessions > .chat-session-add')).to_have_text('+ New')
+    print('PASS notebook_session_history')
     page.route('**/aster.v1.Aster/ListConversations',lambda route:route.fulfill(status=503,json={'message':'fixture list failure'}))
     active=page.evaluate('activeChatSession')
     target=chat.locator('.session-delete[data-session-id="'+active+'"]')
@@ -304,6 +336,7 @@ with sync_playwright() as pw:
     runpy.run_path(str(__import__('pathlib').Path(__file__).with_name('notebook-keyboard-browser.py')))['check'](page)
     runpy.run_path(str(__import__('pathlib').Path(__file__).with_name('notebook-features-browser.py')))['check'](page)
     runpy.run_path(str(__import__('pathlib').Path(__file__).with_name('assistant-transfer-browser.py')))['check'](page)
+    runpy.run_path(str(__import__('pathlib').Path(__file__).with_name('assistant-history-browser.py')))['check'](page, rpc)
     assert not errors,errors
     page.screenshot(path='/tmp/aster-notebook-ai-controls.png',full_page=True)
     browser.close()

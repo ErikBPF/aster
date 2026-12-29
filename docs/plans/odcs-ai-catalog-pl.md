@@ -1,5 +1,9 @@
 # ODCS-first AI and catalog: PL
 
+[Revision 25](odcs-ai-catalog.md#catalog-authority-and-starrocks-validation-r25)
+changes the access model and requires StarRocks validation first. Earlier
+contract and schema-owner rules below describe the previous baseline.
+
 **Authoritative correction r23:** [contracts belong to materializations](odcs-ai-catalog.md#human-correction-r23-materialization-level-contracts),
 so the current five materialized mock tables have five complete compiled contracts,
 not three schema-level documents. Schema semantics remains schema-level and points

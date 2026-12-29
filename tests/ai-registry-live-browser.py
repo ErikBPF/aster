@@ -24,6 +24,9 @@ def command(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
 
 
+if not __debug__:
+    raise SystemExit('Registry browser checks require Python assertions')
+
 container = 'aster-ai-browser-' + uuid.uuid4().hex[:12]
 binary = str(Path(os.environ.get('ASTER_SERVER_BIN', 'target/debug/aster-server')).resolve())
 server = None
@@ -103,6 +106,7 @@ try:
                 package_bytes=Path(exported.value.path()).read_bytes()
                 package=json.loads(package_bytes)
                 assert package['sourceRevision']=='1'
+                assert set(package) == {'name','description','sourceRevision','files'}
                 assert package['files']==[{'path':'SKILL.md','content':'Review joins before proposing SQL.'},{'path':'references/guide.md','content':'Check null semantics.'}]
                 original_id=page.request.post(base+'/aster.v1.Aster/ListSkills',data={}).json()['skills'][0]['id']
                 defaults=page.request.post(base+'/aster.v1.Aster/PutSkillDefaults',data={'expectedRevision':'0','skills':[{'id':original_id,'revision':'1'}]})
@@ -173,7 +177,8 @@ try:
                 dialog=page.get_by_role('dialog', name='Confirm tool action', exact=True)
                 expect(dialog).to_contain_text('Review completed')
                 dialog.get_by_role('button', name='Confirm action', exact=True).click()
-                expect(page.locator('#mcp-tool-result')).to_contain_text('mock receipt')
+                expect(page.locator('#mcp-tool-result')).to_contain_text('Donsetch mock receipt: note simulated. No external changes made.')
+                print('FIXTURE_PASS donsetch_confirmation', flush=True)
                 pending=page.request.post(base+'/aster.v1.Aster/CallMcpTool',data={'id':'donsetch','tool':'draft_note','argumentsJson':'{"text":"After restart"}'}).json()
                 assert pending.get('confirmation'), 'changing call requires a pending confirmation'
                 if os.environ.get('ASTER_BROWSER_SCREENSHOT_DIR'):
@@ -240,6 +245,9 @@ try:
                 server.terminate(); server.wait(timeout=15); server=start()
                 loaded=page.request.post(base+'/aster.v1.Aster/GetSkill',data={'id':clone['id']})
                 assert loaded.ok and loaded.json()['references']==clone['references'], 'imported package must persist after restart'
+                assert loaded.json()['instructions'] == clone['instructions']
+                assert loaded.json()['id'] == clone['id'] and loaded.json()['audience'] == 'private'
+                print('FIXTURE_PASS skill_import_restart', flush=True)
                 assert not errors, 'browser JavaScript errors occurred'
                 browser.close()
             print('AI_REGISTRY_LIVE_BROWSER_OK: skills/versioning/sharing/policy/models/mcp/read-approval/confirmation/restart/encryption/skill-delete/package-roundtrip', flush=True)

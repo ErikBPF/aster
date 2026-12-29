@@ -1,10 +1,11 @@
-@contract @native @flow-catalogs
+@contract @native @flow-catalogs @capability-catalog-admission @module-catalog_analysis.rs
 Feature: Admit exact table bindings for inspection
   @test-catalog_detail_uses_exact_contract_binding
   Scenario: Only the admitted physical binding supplies comparison evidence
     Given two catalogs have tables named orders
     When I open the table in the warehouse catalog
     Then the contract comparison comes from the exact binding
+    And permissions identify the contract for the selected catalog and namespace
     And preview without authorized compute is unavailable
 
   @test-preview_requires_current_contract_and_grants

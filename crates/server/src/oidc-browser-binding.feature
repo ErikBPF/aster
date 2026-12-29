@@ -1,4 +1,4 @@
-@contract @flow-service @oidc-browser
+@contract @flow-service @oidc-browser @capability-browser-sign-in @module-web.rs
 Feature: Browser-bound OIDC login
   Scenario: A callback cannot redeem another browser's pending login
     Given an initiating browser has a short-lived HttpOnly SameSite Lax binding cookie
@@ -6,7 +6,7 @@ Feature: Browser-bound OIDC login
     Then no handshake is consumed and no provider exchange occurs
     And the initiating browser can still complete the original login exactly once
 
-  Scenario: Matching callbacks terminate their browser binding
+  Scenario: Matching callbacks clear the binding and reject expired handshakes before exchange
     Given a callback matches the initiating browser binding
     When the handshake expires or the provider refuses or completes the exchange
     Then the binding cookie is cleared with matching scope and security attributes

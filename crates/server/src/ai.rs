@@ -891,8 +891,8 @@ pub(crate) async fn resolve_helper(
     .ok_or_else(|| {
         if state.access.is_some() {
             denied()
-        } else if wanted.is_some() {
-            CoreError::NotFound("selected helper is not registered".into())
+        } else if let Some(name) = wanted {
+            CoreError::NotFound(format!("helper '{name}' is not registered"))
         } else {
             CoreError::NotFound("no llm endpoint registered".into())
         }

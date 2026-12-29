@@ -3389,7 +3389,7 @@ if (catalogPage) {
       const label = treeButton(catalog.id, 'tree-label', () => selectEntity(catalog.id, null, null));
       const chip = document.createElement('span');
       chip.className = 'chip';
-      chip.textContent = catalog.kind;
+      chip.textContent = catalog.health === 'unavailable' ? catalog.kind + ' · unavailable' : catalog.kind;
       head.append(toggle, label, chip);
       const children = document.createElement('div');
       children.className = 'tree-children';

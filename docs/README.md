@@ -15,6 +15,7 @@ explain the current product and its development workflow.
 
 | I want to… | Read |
 |---|---|
+| Run disposable DevSpace suites | [Local end-to-end environments](bdd.md#local-end-to-end-environments) |
 | Start from a clean checkout | [Getting started](getting-started.md) |
 | Trace user journeys to module rules and tests | [Behavior architecture](bdd.md) and [feature index](behavior-index.md) |
 | Understand components and storage | [Architecture](architecture.md) |

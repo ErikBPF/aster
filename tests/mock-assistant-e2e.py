@@ -1,5 +1,13 @@
 """Explicit localhost demo: creates a notebook, skill and model; executes synthetic SQL."""
+import argparse
 import csv
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+import runpy
+import socket
+import subprocess
+import tempfile
+import threading
 import json
 import os
 import re
@@ -7,10 +15,58 @@ import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
-base = 'http://localhost:8081'
-out = Path('/tmp/aster-mock-assistant-e2e')
-out.mkdir(exist_ok=True)
-with sync_playwright() as pw:
+
+@contextmanager
+def demo(isolated):
+    if not isolated:
+        out = Path('/tmp/aster-mock-assistant-e2e')
+        out.mkdir(exist_ok=True)
+        yield 'http://localhost:8081', out
+        return
+
+    # Aster allows exactly this development endpoint. Acquire it before starting
+    # the app so a busy port can never redirect a test to a standing service.
+    handler = runpy.run_path(str(Path(__file__).parent / 'fixtures/mock-assistant.py'))['Handler']
+    with ThreadingHTTPServer(('127.0.0.1', 7778), handler) as model, tempfile.TemporaryDirectory() as tmp:
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            host = f'127.0.0.1:{sock.getsockname()[1]}'
+        env = dict(PATH=os.environ['PATH'], HOME=tmp, RUST_LOG='info',
+                   ASTER_BIND=host, ASTER_METRICS_BIND='127.0.0.1:0',
+                   ASTER_IDP_KIND='none', ASTER_DEV_LOGIN='1', ASTER_MOCK_ASSISTANT='1',
+                   ASTER_NOTEBOOK_DIR=tmp+'/notebooks', ASTER_METADATA_STORE='memory',
+                   ASTER_STATE_STORE='memory', ASTER_CONVERSATION_STORE='memory',
+                   ASTER_ENGINES='mock-local;mock;local', ASTER_CATALOGS='mock-local;mock;local',
+                   ASTER_CATALOG_BINDINGS='mock-local;mock-local;mock-local;unprotected',
+                   ASTER_GRANTS='alice:mock-local')
+        binary = Path(os.environ.get('ASTER_SERVER_BIN', 'target/debug/aster-server')).resolve()
+        log = Path(tmp) / 'server.log'
+        with log.open('w') as output, subprocess.Popen([binary], cwd=tmp, env=env,
+                stdout=output, stderr=subprocess.STDOUT) as app:
+            server = threading.Thread(target=model.serve_forever, daemon=True)
+            server.start()
+            try:
+                for _ in range(150):
+                    if app.poll() is not None:
+                        raise RuntimeError('Disposable Aster exited before readiness')
+                    if f'aster-server listening on {host}' in log.read_text():
+                        break
+                    time.sleep(.1)
+                else:
+                    raise TimeoutError('Disposable Aster did not bind its loopback address')
+                yield 'http://' + host, Path(tmp)
+            finally:
+                app.terminate()
+                model.shutdown()
+                server.join()
+
+
+if not __debug__:
+    raise SystemExit('Mock assistant checks require Python assertions')
+parser = argparse.ArgumentParser()
+parser.add_argument('--isolated', action='store_true')
+args = parser.parse_args()
+with demo(args.isolated) as (base, out), sync_playwright() as pw:
     browser = pw.chromium.launch(headless=True, executable_path=os.environ['ASTER_BROWSER_EXECUTABLE'])
     page = browser.new_page(viewport={'width': 1600, 'height': 1100})
     errors, queries = [], []
@@ -116,3 +172,5 @@ with sync_playwright() as pw:
     (out/'receipt.json').write_text(json.dumps(receipt, indent=2))
     print(json.dumps(receipt))
     browser.close()
+if args.isolated:
+    print('FIXTURE_PASS mock_assistant_skill_sql')

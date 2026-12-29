@@ -5,6 +5,50 @@ use std::process::Command;
 use aster_core::{Cell, Notebook, NotebookStore};
 use aster_server::{GitNotebookStore, NotebookWorkspaceBinding};
 
+// All three steps operate on the same remote. The first checks the initial
+// depth, Sync advances the default, and the final checkout must use the old pin.
+fn https_case(name: &str) {
+    static REPORT: std::sync::OnceLock<std::process::Output> = std::sync::OnceLock::new();
+    let result = REPORT.get_or_init(|| {
+        Command::new("python3")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .arg("tests/notebook-git-https.py")
+            .arg(std::env::current_exe().unwrap())
+            .env_remove("PYTHONOPTIMIZE")
+            .env_remove("ASTER_TEST_WORKSPACE_GIT")
+            .output()
+            .unwrap()
+    });
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        report
+            .lines()
+            .any(|line| line == format!("test {name} ... ok")),
+        "{report}"
+    );
+}
+
+#[test]
+fn shallow_clone_starts_at_verified_base() {
+    https_case("notebook_git_https_a_clone_has_shallow_history");
+}
+
+#[test]
+fn moved_default_never_replaces_pinned_base() {
+    https_case("notebook_git_https_z_clone_pins_moved_default_without_persisting_token");
+}
+
+#[test]
+fn sync_excludes_credentials_and_refuses_redirects() {
+    https_case("notebook_git_https_sync_pushes_exact_branch_without_persisting_token");
+}
+
 #[tokio::test]
 #[ignore = "requires tests/notebook-git-https.py disposable HTTPS Git fixture"]
 async fn notebook_git_https_z_clone_pins_moved_default_without_persisting_token() {

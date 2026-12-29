@@ -339,6 +339,54 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL via just bdd-fixtures"]
+    async fn grant_revision_and_audit_survive_reopen() {
+        let url = std::env::var("ASTER_TEST_SHARED_MODEL_URL").unwrap();
+        assert!(url.contains("127.0.0.1") && url.ends_with("/shared_models_test"));
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let store = Arc::new(PgSharedModels::new(pool.clone()).await.unwrap());
+        let models = SharedModels::new(store.clone(), policy(), keyring("v1", &[("v1", 7)]));
+        models
+            .put(
+                "sales",
+                "https://approved.example.invalid/v1".into(),
+                "model".into(),
+                "fixture".into(),
+            )
+            .await
+            .unwrap();
+        let group = SharedModelGrant::Group("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into());
+        let first = store
+            .replace_grants("sales", 0, vec![group.clone()], "alice", 1000)
+            .await
+            .unwrap();
+        assert_eq!(first.revision, 1);
+        let second = store
+            .replace_grants("sales", 1, vec![], "bob", 2000)
+            .await
+            .unwrap();
+        assert_eq!(second.revision, 2);
+        assert!(store
+            .replace_grants("sales", 1, vec![group.clone()], "alice", 3000)
+            .await
+            .is_err());
+        pool.close().await;
+        let reopened = PgSharedModels::new(sqlx::PgPool::connect(&url).await.unwrap())
+            .await
+            .unwrap();
+        let grants = reopened.grants("sales").await.unwrap();
+        assert_eq!(grants.revision, 2);
+        assert!(grants.grants.is_empty());
+        let events = reopened.grant_events("sales").await.unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].actor, "bob");
+        assert_eq!(events[1].changed_at_ms, 2000);
+        assert_eq!(events[1].revision, 2);
+        assert_eq!(events[1].before, vec![group]);
+        assert!(events[1].after.is_empty());
+    }
+
+    #[tokio::test]
     #[ignore = "requires disposable PostgreSQL; run tests/shared-model-postgres.sh"]
     async fn postgres_tokens_are_encrypted_restart_safe_and_rotation_is_atomic() {
         let url = std::env::var("ASTER_TEST_SHARED_MODEL_URL").unwrap();
@@ -392,6 +440,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(granted.revision, 1);
+        let principal = aster_core::Principal {
+            subject: "alice".into(),
+            roles: vec![aster_core::Role::Editor],
+            groups: vec!["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()],
+            user_uuid: Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into()),
+            display_name: None,
+        };
+        let reopened = Arc::new(
+            PgSharedModels::new(sqlx::PgPool::connect(&url).await.unwrap())
+                .await
+                .unwrap(),
+        );
+        for keys in [keyring("v2", &[("v2", 8)]), keyring("v1", &[("v1", 7)])] {
+            let wrong = SharedModels::new(reopened.clone(), policy(), keys);
+            assert!(wrong.authorized_config("qwen", &principal).await.is_err());
+        }
+        let loaded = SharedModels::new(reopened, policy(), keyring("v2", &[("v2", 9)]));
+        let config = loaded.authorized_config("qwen", &principal).await.unwrap();
+        assert!(config.api_key == "disposable-shared-token");
         assert!(store
             .replace_grants("qwen", 0, vec![], "other-admin", 1001)
             .await

@@ -17,10 +17,20 @@ with sync_playwright() as pw:
         </script></body>"""
     page.set_content(html)
     page.evaluate("""() => {
-      window.fetch = async url => {
+      window.queries = [];
+      window.fetch = async (url, options) => {
+        if (url === '/api/query') {
+          window.queries.push(JSON.parse(options.body));
+          return Response.json({columns:[{name:'order_id',type:'int'}], rows:[[42]]});
+        }
+        if (url === '/api/notebooks/one') return Response.json({revision:'fixture'});
+        if (url === '/api/catalogs/lake-a/namespaces') return Response.json([{name:'sales'}]);
+        if (url === '/api/catalogs/lake-b/namespaces') return Response.json([{name:'metrics'}]);
+        if (url === '/api/engines?catalog_context=lake-a') return Response.json([{id:'compute-a'}]);
+        if (url === '/api/engines?catalog_context=lake-b') return Response.json([{id:'compute-b'}]);
         if (url === '/api/llm?action=chat') return Response.json([{id:'chat',ref:'shared/chat',scope:'shared'}]);
         if (url === '/api/llm') return Response.json([{id:'sql-only',ref:'shared/sql-only',scope:'shared'}]);
-        if (url === '/api/catalogs') return Response.json([{id:'sales'}, {id:'research'}]);
+        if (url === '/api/catalogs') return Response.json([{id:'sales'}, {id:'research'}, {id:'lake-a'}, {id:'lake-b'}]);
         if (url === '/api/engines?catalog_context=sales') {
           return new Promise(resolve => {window.release = () => resolve(Response.json([{id:'east'}]));});
         }
@@ -38,6 +48,45 @@ with sync_playwright() as pw:
     expect(page.locator('#helper option[value="shared/chat"]')).to_have_count(1, timeout=2000)
     assert not page.locator('#helper option[value="shared/sql-only"]').count()
     assert not errors, errors
+    # First prove Run sends the chosen context to the query endpoint.
+    page.evaluate("() => { cellsRoot.appendChild(cellTemplate('q1', '')); }")
+    data = page.locator('#notebook-data .cell-data')
+    context = page.locator('.catalog-context')
+    schema = page.locator('.query-schema')
+    engine = page.locator('#notebook-engine')
+    editor = page.locator('.editor')
+    run = page.locator('[data-action=run]')
+    sql = "SELECT order_id FROM orders"
+    data.click()
+    context.select_option('lake-a')
+    schema.select_option('sales')
+    page.keyboard.press('Escape')
+    page.get_by_role('button', name='Compute:').click()
+    engine.select_option('compute-a')
+    page.keyboard.press('Escape')
+    editor.fill(sql)
+    run.click()
+    expect(page.locator('div.out')).to_contain_text('42')
+    submitted = [{"sql": sql, "engine": "compute-a", "notebook": "one", "cell": "q1",
+                  "catalog_context": "lake-a", "schema": "sales"}]
+    assert page.evaluate('window.queries') == submitted
+
+    data.click()
+    context.select_option('lake-b')
+    expect(schema.locator('option[value="metrics"]')).to_have_count(1)
+    expect(engine.locator('option[value="compute-b"]')).to_have_count(1)
+    expect(engine.locator('option[value="compute-a"]')).to_have_count(0)
+    expect(schema.locator('option[value="sales"]')).to_have_count(0)
+    expect(engine).to_have_value('')
+    expect(schema).to_have_value('')
+    page.keyboard.press('Escape')
+    run.click()
+    expect(page.locator('.out .err')).to_have_text('Select an available compute target before running.')
+    expect(editor).to_have_value(sql)
+    assert page.evaluate('window.queries') == submitted
+    assert not errors, errors
+    print("FIXTURE_PASS catalog_switch_invalidates_context")
+
     for catalog in ["gone", "sales"]:
         stale = browser.new_page()
         stale.on("pageerror", lambda error: errors.append(str(error)))

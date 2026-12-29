@@ -4,7 +4,7 @@ use std::{
 };
 
 use aster_catalogs::PolarisCatalog;
-use aster_core::{Catalog, TableRef};
+use aster_core::{Catalog, CoreError, TableRef};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -140,6 +140,7 @@ async fn polaris_generic_paginates_loads_and_marks_schema_unavailable() {
         .await
         .expect("browse");
     assert_eq!(descriptors.len(), 3);
+    assert_eq!(descriptors[0].table.name, "iceberg_orders");
     assert_eq!(descriptors[0].format.as_deref(), Some("iceberg"));
     assert!(descriptors[0].schema_available);
     let delta = descriptors
@@ -181,7 +182,8 @@ async fn polaris_generic_paginates_loads_and_marks_schema_unavailable() {
     assert!(
         !requests
             .iter()
-            .any(|request| request.contains("/tables/delta_orders ")),
+            .any(|request| request.contains("/tables/delta_orders ")
+                || request.contains("/tables/csv_exports ")),
         "Delta must never be loaded through the Iceberg table endpoint"
     );
 }
@@ -201,6 +203,22 @@ async fn polaris_generic_denied_list_and_load_are_errors() {
         .await
         .expect_err("denied list");
     assert!(error.to_string().contains("HTTP 403"), "{error}");
+
+    assert!(matches!(error, CoreError::Catalog(_)));
+
+    let load_denied = Fixture::start().await;
+    load_denied.respond(
+        "/api/catalog/polaris/v1/lake/namespaces/sales/generic-tables/delta_orders",
+        403,
+        r#"{"message":"denied"}"#,
+    );
+    let catalog =
+        PolarisCatalog::new("polaris", &load_denied.endpoint, "lake").with_generic_tables(true);
+    let error = catalog
+        .list_table_descriptors("sales")
+        .await
+        .expect_err("denied load");
+    assert!(matches!(error, CoreError::Catalog(message) if message.contains("HTTP 403")));
 
     let load_missing = Fixture::start().await;
     load_missing.respond(
@@ -272,6 +290,7 @@ async fn polaris_generic_is_runtime_disabled_by_default() {
 #[tokio::test]
 async fn polaris_generic_rejects_credential_bearing_location() {
     for location in [
+        "not a URI",
         "s3://user:secret@lake/sales/delta_orders",
         "s3://lake/sales/delta_orders?token=secret",
         "s3://lake/sales/delta_orders#secret",
@@ -288,6 +307,7 @@ async fn polaris_generic_rejects_credential_bearing_location() {
             .list_table_descriptors("sales")
             .await
             .expect_err("unsafe location");
+        assert!(matches!(&error, CoreError::Catalog(_)));
         assert!(
             error.to_string().contains("malformed base location"),
             "{error}"
@@ -297,4 +317,83 @@ async fn polaris_generic_rejects_credential_bearing_location() {
             "no location credentials in error"
         );
     }
+}
+
+#[tokio::test]
+async fn delta_without_location_has_no_schema() {
+    let fixture = Fixture::start().await;
+    fixture.respond(
+        "/api/catalog/polaris/v1/lake/namespaces/sales/generic-tables/delta_orders",
+        200,
+        r#"{"table":{"name":"delta_orders","format":"delta"}}"#,
+    );
+    let catalog =
+        PolarisCatalog::new("polaris", &fixture.endpoint, "lake").with_generic_tables(true);
+    let table = TableRef {
+        namespace: "sales".into(),
+        namespace_segments: vec!["sales".into()],
+        name: "delta_orders".into(),
+    };
+    let entry = catalog.load_generic_table(&table).await.unwrap();
+    assert_eq!(entry.format.as_deref(), Some("delta"));
+    assert_eq!(entry.base_location, None);
+    assert!(!entry.schema_available);
+    assert!(
+        matches!(catalog.table_schema(&table).await, Err(CoreError::Invalid(message)) if message.contains("schema unavailable"))
+    );
+}
+
+#[tokio::test]
+async fn registered_orders_delta_keeps_its_location() {
+    // An empty Delta table at version zero has metadata and no data files.
+    // The catalog adapter reads the registration only. Spark reads are a
+    // separate live gate in tests/polaris-delta-live.py.
+    let root = tempfile::tempdir().unwrap();
+    let log = root.path().join("_delta_log");
+    std::fs::create_dir(&log).unwrap();
+    let protocol = serde_json::json!({"protocol":{"minReaderVersion":1,"minWriterVersion":2}});
+    let metadata = serde_json::json!({"metaData":{
+        "id":"ac781bdd-dbe2-4f13-91d1-06be5d543ccb",
+        "format":{"provider":"parquet","options":{}},
+        "schemaString":serde_json::json!({"type":"struct","fields":[
+            {"name":"order_id","type":"long","nullable":false,"metadata":{}}
+        ]}).to_string(),
+        "partitionColumns":[],"configuration":{}
+    }});
+    std::fs::write(
+        log.join("00000000000000000000.json"),
+        format!("{protocol}\n{metadata}\n"),
+    )
+    .unwrap();
+    let location = reqwest::Url::from_directory_path(root.path()).unwrap();
+    let fixture = Fixture::start().await;
+    let generic = "/api/catalog/polaris/v1/lake/namespaces/sales/generic-tables";
+    fixture.respond(
+        generic,
+        200,
+        r#"{"identifiers":[{"namespace":["sales"],"name":"orders_delta"}]}"#,
+    );
+    fixture.respond(
+        &format!("{generic}/orders_delta"),
+        200,
+        &serde_json::json!({"table":{
+            "name":"orders_delta","format":"delta","base-location":location.as_str()
+        }})
+        .to_string(),
+    );
+    let catalog =
+        PolarisCatalog::new("polaris", &fixture.endpoint, "lake").with_generic_tables(true);
+    let descriptors = catalog.list_table_descriptors("sales").await.unwrap();
+    let delta = descriptors
+        .iter()
+        .find(|item| item.table.name == "orders_delta")
+        .unwrap();
+    assert_eq!(delta.format.as_deref(), Some("delta"));
+    assert_eq!(delta.base_location.as_deref(), Some(location.as_str()));
+    assert!(!delta.schema_available);
+    let requests = fixture.requests.lock().unwrap();
+    assert!(requests
+        .iter()
+        .any(|r| r.starts_with(&format!("GET {generic}/orders_delta "))));
+    assert!(!requests.iter().any(|r| r.contains("/tables/orders_delta ")));
 }

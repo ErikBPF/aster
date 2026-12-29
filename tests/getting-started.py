@@ -1,6 +1,5 @@
 """Bind getting-started.feature using the real recipe and stubbed phases."""
 
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -66,13 +65,13 @@ if command == os.environ.get("ASTER_TEST_FAIL_PHASE", ""):
         calls = self.trace.read_text().splitlines()
         return result, calls
 
-    def test_phases_run_in_order_and_browser_gate_is_required(self):
+    def test_getting_started_order(self):
         result, calls = self.run_recipe()
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assertEqual(calls, PHASES)
         self.assertEqual(calls[-1], "sim-e2e", "the browser gate must be required")
 
-    def test_failed_phase_stops_later_phases(self):
+    def test_getting_started_failure(self):
         for fail_phase in PHASES:
             with self.subTest(fail_phase=fail_phase):
                 result, calls = self.run_recipe(fail_phase)
@@ -82,9 +81,11 @@ if command == os.environ.get("ASTER_TEST_FAIL_PHASE", ""):
 
 
 if __name__ == "__main__":
-    result = unittest.TextTestRunner(verbosity=2).run(
-        unittest.defaultTestLoader.loadTestsFromTestCase(GettingStarted)
-    )
-    if not result.wasSuccessful():
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(GettingStarted)
+    names = [case.id().split(".")[-1].removeprefix("test_") for case in suite]
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful() or result.skipped or not names:
         raise SystemExit(1)
+    for name in names:
+        print("TOOLING_PASS", name)
     print(f"GETTING_STARTED_OK: {len(PHASES) + 1} recipe cases")

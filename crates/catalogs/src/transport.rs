@@ -1,4 +1,4 @@
-use aster_core::{CoreError, Result};
+use aster_core::{CoreError, Health, Result};
 use serde::de::DeserializeOwned;
 use std::{
     collections::HashSet,
@@ -66,7 +66,32 @@ impl Budget {
         request: reqwest::RequestBuilder,
         operation: &str,
     ) -> Result<T> {
-        let mut response = self.response(request, operation).await?;
+        let response = self.response(request, operation).await?;
+        self.read_json(response, operation).await
+    }
+
+    /// Distinguish a provider that never replied from a provider whose reply
+    /// cannot be used. Probes share the normal body limits and JSON checks.
+    pub(crate) async fn json_health(
+        request: reqwest::RequestBuilder,
+        operation: &str,
+        validate: fn(&serde_json::Value) -> Result<()>,
+    ) -> Health {
+        let mut budget = Self::default();
+        let Ok(response) = budget.response(request, operation).await else {
+            return Health::Unavailable;
+        };
+        match budget.read_json(response, operation).await {
+            Ok(value) if validate(&value).is_ok() => Health::Healthy,
+            _ => Health::Degraded,
+        }
+    }
+
+    async fn read_json<T: DeserializeOwned>(
+        &mut self,
+        mut response: reqwest::Response,
+        operation: &str,
+    ) -> Result<T> {
         if !response.status().is_success() {
             return Err(CoreError::Catalog(format!(
                 "{operation} returned HTTP {}",

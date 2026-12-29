@@ -155,6 +155,17 @@ async fn only_admin_can_register_a_shared_model() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, registrations) = request(
+        &app,
+        "GET",
+        "/api/admin/shared-models",
+        "root",
+        "admin",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(registrations, json!([]));
 }
 
 #[tokio::test]
@@ -384,4 +395,7 @@ async fn unapproved_and_credential_bearing_destinations_are_refused() {
         .1,
         json!([])
     );
+    let (status, _) = request(&app, "PUT", "/api/admin/shared-models/qwen", "root", "admin",
+        json!({"base_url":"https://approved.example.invalid/v1","model":"qwen","api_key":"shared-secret-token"})).await;
+    assert_eq!(status, StatusCode::OK);
 }

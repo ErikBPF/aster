@@ -422,26 +422,35 @@ mod tests {
         format!("header.{encoded}.signature")
     }
 
+    fn assert_role(groups: &[&str], expected: Role) {
+        let payload = serde_json::json!({"sub": "alice", "groups": groups});
+        let token = jwt_with(&payload.to_string());
+        let parsed = groups_from_jwt(&token, "groups");
+        assert_eq!(parsed, groups);
+        assert_eq!(
+            map_roles(&parsed, "aster-admins", "aster-editors"),
+            vec![expected]
+        );
+    }
+
     #[test]
-    fn maps_groups_to_the_highest_role() {
-        let cfg = ("aster-admins", "aster-editors");
-        assert_eq!(map_roles(&[], cfg.0, cfg.1), vec![Role::Viewer]);
-        assert_eq!(
-            map_roles(&["other".into()], cfg.0, cfg.1),
-            vec![Role::Viewer]
-        );
-        assert_eq!(
-            map_roles(&["aster-editors".into()], cfg.0, cfg.1),
-            vec![Role::Editor]
-        );
-        assert_eq!(
-            map_roles(
-                &["aster-editors".into(), "aster-admins".into()],
-                cfg.0,
-                cfg.1
-            ),
-            vec![Role::Admin]
-        );
+    fn empty_groups_grant_viewer() {
+        assert_role(&[], Role::Viewer);
+    }
+
+    #[test]
+    fn editor_group_grants_editor() {
+        assert_role(&["aster-editors"], Role::Editor);
+    }
+
+    #[test]
+    fn admin_group_takes_precedence() {
+        assert_role(&["aster-editors", "aster-admins"], Role::Admin);
+    }
+
+    #[test]
+    fn unrelated_group_grants_viewer() {
+        assert_role(&["some-other-group"], Role::Viewer);
     }
 
     #[test]

@@ -451,6 +451,7 @@ version = "0.1.8"
 dependencies = [
  "anyhow",
  "aster-core",
+ "axum",
  "ratatui",
  "reqwest 0.12.28",
  "serde",

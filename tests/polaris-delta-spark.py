@@ -8,6 +8,9 @@ from pyspark.sql import SparkSession
 
 
 def main() -> None:
+    if sys.argv[1:] == ["resolve"]:
+        # spark-submit has resolved the jars and imported both client libraries.
+        return
     bucket = os.environ["V9C_BUCKET"]
     location = f"s3a://{bucket}/sales/orders_delta"
     spark = (
@@ -55,6 +58,12 @@ def main() -> None:
                 ).collect()
             ]
         except Exception as error:
+            detail = str(error)
+            if f"{bucket}/sales/orders_delta" in detail and (
+                "SignatureDoesNotMatch" in detail
+                or ("AmazonS3Exception" in detail and "Status Code: 403" in detail)
+            ):
+                print("V9C_REGISTERED_S3_DENIED", flush=True)
             raise AssertionError("Polaris Generic Table did not resolve Delta rows") from error
         expected = [(1, "alpha"), (2, "beta")]
         if mode == "append":
@@ -64,7 +73,7 @@ def main() -> None:
         assert version == (1 if mode == "append" else 0), version
         print(f"V9C_DELTA_ROWS_OK version={version}")
     else:
-        raise SystemExit("usage: polaris-delta-spark.py seed|read|append")
+        raise SystemExit("usage: polaris-delta-spark.py resolve|seed|read|append")
     spark.stop()
 
 

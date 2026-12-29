@@ -158,10 +158,11 @@ because branch names lack a team prefix. Personal and session branches
 start from the team default. GitHub repository readers may inspect them.
 Promotion requires a separate pull request.
 
-**When the remote advances**, the local team Sync route reports a conflict
-and preserves the checkout. The [automatic refresh draft](../crates/server/features/notebook-remote-sync.feature)
-describes fast-forwarding a clean editor. The separate Pull action in
-recoverable workspaces does not implement that behavior for team Sync.
+**When the remote advances**, [Team Sync](../crates/server/src/notebook-remote-sync.feature)
+reports a conflict and preserves the checkout, even when clean. Sync is push-only.
+In recoverable workspaces, use [Pull](../crates/core/src/workspace-checkout.feature)
+to fast-forward a clean checkout. Commit drafts first. Divergent histories
+require external resolution.
 
 [Notebook checks](bdd.md#notebook-boundaries) exercise target verification,
 push recovery and credentials in separate fixtures. Production activation,

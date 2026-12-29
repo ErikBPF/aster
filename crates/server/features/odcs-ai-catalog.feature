@@ -26,20 +26,6 @@ Feature: Unified catalog inventory with contract and semantic context
     Then only the owner sees the uncovered table metadata
     And neither may access or share the table data without a contract
 
-  Scenario: Semantic description artifacts do not imply runtime support
-    Given a schema offers a semantics.yaml with explicit contract object associations
-    When its semantics have not been admitted by an implemented input path
-    Then the product does not advertise those definitions as loaded or executable
-
-  Scenario: One entry has independent physical contract and semantic facets
-    Given an authorized inventory entry has verified physical catalog evidence
-    And the entry has an explicitly associated contract admitted to the caller's team
-    And that contract declares semantic meaning for only one of its fields
-    When the caller inspects the entry in the unified catalog view
-    Then physical presence and contract coverage are shown together
-    And semantic coverage identifies the declared field without claiming complete coverage
-    And those facets do not claim permission to execute a query
-
   Scenario: Unavailable observation is not evidence of physical absence
     Given the caller has a whole-contract team grant for a declared object
     And physical observation is unavailable

@@ -32,10 +32,6 @@ Feature: Server API surface
     Then the response status is 503
     And the liveness endpoint still answers 200
 
-  Scenario: Engines are listed with kind, endpoint and health
-    When the engine inventory is requested
-    Then each engine reports id, kind, endpoint and health
-
   Scenario: Catalogs are listed with kind and health
     When the catalog inventory is requested
     Then each catalog reports id, kind and health

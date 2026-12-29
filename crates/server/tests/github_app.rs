@@ -221,7 +221,13 @@ async fn repository_identity_requires_exact_installation_and_numeric_id() {
                 .route("/repos/acme/notebooks", get(repository_metadata))
                 .route(
                     "/app/installations/73/access_tokens",
-                    post(verification_token_request),
+                    post(|Json(body): Json<Value>| async move {
+                        assert_eq!(
+                            body,
+                            json!({"repository_ids":[101],"permissions":{"contents":"write"}})
+                        );
+                        verification_token_request().await
+                    }),
                 )
                 .route("/repos/acme/notebooks/git/ref/heads/main", get(default_ref))
                 .with_state(state),

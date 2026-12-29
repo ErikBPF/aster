@@ -878,7 +878,8 @@ mod tests {
             .is_empty());
         let main = PgPoolOptions::new().connect(&main_url).await.unwrap();
         let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM notebook_conversations WHERE subject=$1 AND notebook='secondary'",
+            "SELECT (SELECT count(*) FROM notebook_conversations WHERE subject=$1 AND notebook='secondary') + \
+             (SELECT count(*) FROM conversation_sessions WHERE subject=$1 AND notebook='secondary')",
         )
         .bind(&subject)
         .fetch_one(&main)
@@ -897,7 +898,8 @@ mod tests {
                 .unwrap();
         assert!(unrelated.is_none());
         let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM notebook_conversations WHERE subject=$1 AND notebook='default'",
+            "SELECT (SELECT count(*) FROM notebook_conversations WHERE subject=$1 AND notebook='default') + \
+             (SELECT count(*) FROM conversation_sessions WHERE subject=$1 AND notebook='default')",
         )
         .bind(&subject)
         .fetch_one(&reopened.pool)

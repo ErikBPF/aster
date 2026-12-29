@@ -420,15 +420,13 @@ fn draw(frame: &mut Frame, app: &App) {
         top[1],
     );
 
+    let result_pane = Block::default().borders(Borders::ALL).title("result");
     let result_lines = app
         .result
         .as_ref()
-        .map(|result| table_lines(result, rows[1].width as usize))
+        .map(|result| table_lines(result, result_pane.inner(rows[1]).width as usize))
         .unwrap_or_default();
-    frame.render_widget(
-        Paragraph::new(result_lines).block(Block::default().borders(Borders::ALL).title("result")),
-        rows[1],
-    );
+    frame.render_widget(Paragraph::new(result_lines).block(result_pane), rows[1]);
     frame.render_widget(
         Paragraph::new(app.status.clone()).style(Style::default().add_modifier(Modifier::DIM)),
         rows[2],
@@ -467,20 +465,208 @@ fn table_lines(result: &QueryResult, width: usize) -> Vec<Line<'static>> {
 }
 
 fn truncate(value: &str, width: usize) -> String {
-    if width == 0 || value.chars().count() <= width {
+    if width == 0 {
+        return String::new();
+    }
+    let span = Span::raw(value);
+    if span.width() <= width {
         return value.to_string();
     }
-    value
-        .chars()
-        .take(width.saturating_sub(1))
-        .collect::<String>()
-        + "…"
+    let mut text = String::new();
+    let mut remaining = width - 1;
+    for grapheme in span.styled_graphemes(Style::default()) {
+        let columns = Span::raw(grapheme.symbol).width();
+        if columns > remaining {
+            break;
+        }
+        remaining -= columns;
+        text.push_str(grapheme.symbol);
+    }
+    text.push('…');
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use aster_core::Column;
+    use axum::{
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+        Json, Router,
+    };
+    use serde_json::{json, Value};
+
+    // The loopback API observes the terminal's HTTP requests. Authorization itself
+    // is exercised separately by the server's router contracts.
+    fn terminal(
+        subject: &'static str,
+        role: &'static str,
+        response: (StatusCode, Value),
+    ) -> (Client, App) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let sales = get(|| async {
+            Json(json!({
+                "id": "sales", "title": "Sales", "engine": "trino-local",
+                "cells": [{"id": "c1", "sql": "SELECT n FROM sales"}]
+            }))
+        })
+        .put(|Json(body): Json<Value>| async move {
+            assert_eq!(body["id"], "sales");
+            assert_eq!(body["cells"][0]["sql"], "SELECT n FROM sales");
+            Json(json!({"revision": "abcdef0123456789"}))
+        });
+        let query = post(
+            move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(headers["x-aster-subject"], subject);
+                assert_eq!(headers["x-aster-roles"], role);
+                assert_eq!(
+                    body,
+                    json!({
+                        "notebook": "sales", "cell": "c1",
+                        "sql": "SELECT n FROM sales", "engine": "trino-local"
+                    })
+                );
+                (response.0, Json(response.1))
+            },
+        );
+        let router = Router::new()
+            .route("/api/notebooks", get(|| async { Json(json!(["sales"])) }))
+            .route(
+                "/api/engines",
+                get(|| async { Json(json!([{"id": "trino-local"}])) }),
+            )
+            .route("/api/state", get(|| async { Json(json!({})) }))
+            .route("/api/notebooks/sales", sales)
+            .route("/api/query", query);
+        runtime.spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = Client {
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            base,
+            subject: subject.into(),
+            roles: role.into(),
+            runtime,
+        };
+        let app = App::new(&client);
+        (client, app)
+    }
+
+    fn alice() -> (Client, App) {
+        terminal(
+            "alice",
+            "editor",
+            (
+                StatusCode::OK,
+                json!({
+                    "columns":[{"name":"n","type":"varchar"}],
+                    "rows":[["first"],["second"]],"truncated":false
+                }),
+            ),
+        )
+    }
+
+    fn screen(app: &App) -> Vec<String> {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..24)
+            .map(|y| (0..80).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn terminal_lists_notebooks_and_engines() {
+        let (_client, app) = alice();
+        assert_eq!(app.notebooks, ["sales"]);
+        assert_eq!(app.engines, ["trino-local"]);
+        assert!(screen(&app).iter().any(|line| line.contains("sales")));
+    }
+
+    #[test]
+    fn terminal_opens_cells() {
+        let (client, mut app) = alice();
+        app.open(&client);
+        let display = screen(&app);
+        assert!(display.iter().any(|line| line.contains("> c1")));
+        assert!(display
+            .iter()
+            .any(|line| line.contains("SELECT n FROM sales")));
+    }
+
+    #[test]
+    fn terminal_runs_selected_engine() {
+        let (client, mut app) = alice();
+        app.open(&client);
+        app.run_cell(&client);
+        let display = screen(&app);
+        assert!(display[14].starts_with("│n "));
+        assert!(display[15].starts_with("│first "));
+        assert!(display[16].starts_with("│second "));
+        assert!(display[17].trim_matches('│').trim().is_empty());
+    }
+
+    #[test]
+    fn terminal_reports_query_failure() {
+        let (client, mut app) = terminal(
+            "alice",
+            "editor",
+            (StatusCode::BAD_REQUEST, json!({"error":"unknown column n"})),
+        );
+        app.open(&client);
+        app.run_cell(&client);
+        assert!(screen(&app)[23].contains("unknown column n"));
+    }
+
+    #[test]
+    fn terminal_shows_revision() {
+        let (client, mut app) = alice();
+        app.open(&client);
+        assert!(app.save(&client));
+        assert_eq!(screen(&app)[23].trim_end(), "saved abcdef01");
+    }
+
+    #[test]
+    fn terminal_reports_viewer_denial() {
+        let (client, mut app) = terminal(
+            "bob",
+            "viewer",
+            (StatusCode::FORBIDDEN, json!({"error":"query forbidden"})),
+        );
+        app.open(&client);
+        app.run_cell(&client);
+        assert!(screen(&app)[23].starts_with("403 Forbidden: query forbidden"));
+    }
+
+    #[test]
+    fn terminal_truncates_inside_borders() {
+        let (client, mut app) = terminal(
+            "alice",
+            "editor",
+            (
+                StatusCode::OK,
+                json!({
+                    "columns":[{"name":"n","type":"varchar"}],
+                    "rows":[["x".repeat(90)]],"truncated":false
+                }),
+            ),
+        );
+        app.open(&client);
+        app.run_cell(&client);
+        assert_eq!(screen(&app)[15], format!("│{}…│", "x".repeat(77)));
+    }
 
     #[test]
     fn advance_and_retreat_stay_inside_the_list() {
@@ -509,7 +695,10 @@ mod tests {
 
     #[test]
     fn truncates_long_lines_to_the_pane_width() {
+        assert_eq!(truncate("abc", 0), "");
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("abc", 4), "abc");
+        assert_eq!(truncate("界界界", 4), "界…");
+        assert_eq!(truncate("e\u{301}xy", 3), "e\u{301}xy");
     }
 }

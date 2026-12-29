@@ -10,16 +10,19 @@ use std::path::{Path, PathBuf};
 #[path = "../../../tests/feature_binding.rs"]
 mod feature_binding;
 
-fn collect_features(dir: &Path, files: &mut Vec<PathBuf>) {
+fn collect_features(dir: &Path, recursive: bool, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let kind = entry.file_type().unwrap();
         let path = entry.path();
         if kind.is_dir() {
-            if entry.file_name() == ".terraform" || path.ends_with("charts/aster/charts") {
+            if !recursive
+                || entry.file_name() == ".terraform"
+                || path.ends_with("charts/aster/charts")
+            {
                 continue;
             }
-            collect_features(&path, files);
+            collect_features(&path, true, files);
         } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("feature"))
@@ -107,7 +110,10 @@ fn behavior_map() {
     }
 
     let mut files = Vec::new();
+    collect_features(&root, false, &mut files);
     for dir in [
+        "docker",
+        "tests/e2e",
         "features",
         "crates",
         "charts/aster",
@@ -115,18 +121,21 @@ fn behavior_map() {
     ] {
         let source = root.join(dir);
         if !source.try_exists().unwrap()
-            && matches!(dir, "charts/aster" | "terraform/access-policy")
+            && matches!(dir, "features" | "charts/aster" | "terraform/access-policy")
         {
             continue;
         }
         assert_eq!(source.canonicalize().unwrap(), source, "symlink in {dir}");
-        collect_features(&source, &mut files);
+        collect_features(&source, true, &mut files);
     }
     let mut legacy: BTreeSet<_> = include_str!("../../../tests/bdd-legacy-placements.txt")
         .lines()
         .collect();
     let mut contracts = Vec::new();
+    let mut repository_tests = BTreeMap::new();
     let mut tooling_tests = BTreeMap::new();
+    let mut e2e_tests = BTreeMap::new();
+    let mut fixture_tests = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut journeys = BTreeSet::new();
     let mut details = BTreeSet::new();
@@ -150,7 +159,7 @@ fn behavior_map() {
         } else {
             "repo"
         };
-        let tooling = path.starts_with("charts/") || path.starts_with("terraform/");
+        let deployment = path.starts_with("charts/") || path.starts_with("terraform/");
         let name = file.file_name().unwrap().to_str().unwrap().to_owned();
         let feature = Feature::parse_path(&file, Default::default())
             .unwrap_or_else(|e| panic!("{path}: {e}"));
@@ -179,47 +188,57 @@ fn behavior_map() {
                     count,
                     "{path}: bind each case separately"
                 );
-                if path == "crates/controller/src/metadata-bootstrap.feature" {
-                    assert_eq!(count, 1);
-                    assert_eq!(
-                        feature.scenarios[0].name,
-                        "Both writers wait for the same schema transaction"
-                    );
-                    "postgres"
+                assert!(
+                    [tagged("tooling"), tagged("fixture"), tagged("e2e")]
+                        .into_iter()
+                        .filter(|v| *v)
+                        .count()
+                        <= 1,
+                    "{path}: choose one runner"
+                );
+                let (tests, lane) = if tagged("tooling") {
+                    (&mut repository_tests, "repository-bound")
+                } else if tagged("e2e") {
+                    (&mut e2e_tests, "e2e-bound")
+                } else if tagged("fixture") {
+                    (&mut fixture_tests, "fixture-bound")
+                } else if deployment {
+                    (&mut tooling_tests, "tooling-bound")
                 } else {
-                    let tests = if tooling {
-                        &mut tooling_tests
-                    } else {
-                        &mut rust_tests
+                    (&mut rust_tests, "rust-bound")
+                };
+                for scenario in &feature.scenarios {
+                    let names: Vec<_> = scenario
+                        .tags
+                        .iter()
+                        .filter_map(|tag| tag.strip_prefix("test-"))
+                        .collect();
+                    let [test] = names.as_slice() else {
+                        panic!("{path}: expected one @test- binding")
                     };
-                    for scenario in &feature.scenarios {
-                        let names: Vec<_> = scenario
-                            .tags
-                            .iter()
-                            .filter_map(|tag| tag.strip_prefix("test-"))
-                            .collect();
-                        let [test] = names.as_slice() else {
-                            panic!("{path}: expected one @test- binding")
-                        };
+                    if tagged("e2e") {
                         assert!(
-                            !test.is_empty()
-                                && test
-                                    .chars()
-                                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_'))
-                        );
-                        assert!(
-                            tests
-                                .insert(test.to_string(), scenario.name.clone())
-                                .is_none(),
-                            "duplicate binding {test}"
+                            matches!(
+                                test.split_once('_'),
+                                Some(("compute" | "catalog" | "benchmark", _))
+                            ),
+                            "{path}: name a suite run by bdd-complete"
                         );
                     }
-                    if tooling {
-                        "tooling-bound"
-                    } else {
-                        "rust-bound"
-                    }
+                    assert!(
+                        !test.is_empty()
+                            && test
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_'))
+                    );
+                    assert!(
+                        tests
+                            .insert(test.to_string(), scenario.name.clone())
+                            .is_none(),
+                        "duplicate binding {test}"
+                    );
                 }
+                lane
             } else if tagged("journey") {
                 assert_eq!(owner, "server");
                 assert_eq!(flows.len(), 1);
@@ -279,7 +298,9 @@ fn behavior_map() {
         }
     }
     rows.sort();
-    let mut index = String::from("# Aster behavior index\n\nGenerated by `just bdd-map`. See [architecture and test lanes](bdd.md). Counts include each outline row once. These are bindings and gaps, not test results.\n\n| Lane | Cases |\n|---|---:|\n");
+    let mut index = String::from(
+        "# Aster behavior index\n\nGenerated by `just bdd-map`. See [architecture and test lanes](bdd.md). Counts include each outline row once. These are bindings and gaps, not test results.\n\n| Lane | Cases |\n|---|---:|\n",
+    );
     for (lane, count) in totals {
         writeln!(index, "| {lane} | {count} |").unwrap();
     }
@@ -301,6 +322,15 @@ fn behavior_map() {
     index.push_str("\n## Required native tests\n\n");
     for (test, scenario) in rust_tests {
         writeln!(index, "- Rust test `{test}` for {scenario}").unwrap();
+    }
+    for (test, scenario) in e2e_tests {
+        writeln!(index, "- E2E test `{test}` for {scenario}").unwrap();
+    }
+    for (test, scenario) in fixture_tests {
+        writeln!(index, "- Fixture test `{test}` for {scenario}").unwrap();
+    }
+    for (test, scenario) in repository_tests {
+        writeln!(index, "- Repository test `{test}` for {scenario}").unwrap();
     }
     for (test, scenario) in tooling_tests {
         writeln!(index, "- Tooling test `{test}` for {scenario}").unwrap();
@@ -345,10 +375,10 @@ fn placements(
                     definition = Some((key, value))
                 }
                 "flow" | "capability" | "component" | "module" | "implementation" | "level" => {
-                    return Err(format!("{path}: invalid or duplicate @{tag}"))
+                    return Err(format!("{path}: invalid or duplicate @{tag}"));
                 }
                 _ if value.contains('.') => {
-                    return Err(format!("{path}: unsupported definition @{tag}"))
+                    return Err(format!("{path}: unsupported definition @{tag}"));
                 }
                 _ => (),
             }

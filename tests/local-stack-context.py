@@ -10,8 +10,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
-GUARDED = ("chart-install", "chart-uninstall", "stack-up", "stack-down", "build-minikube", "stack-status")
-MUTATIONS = GUARDED[:4]
+MUTATIONS = {"chart-install": "upgrade", "chart-uninstall": "uninstall", "stack-up": "deploy", "stack-down": "purge"}
+CLUSTER_COMMANDS = (*MUTATIONS, "stack-status", "sim-status")
+GUARDED = (*CLUSTER_COMMANDS, "build-minikube")
 CASES = []
 
 
@@ -53,7 +54,7 @@ if name == "kubectl" and args == ["config", "current-context"]:
         state.write_text("fixture-other")
 elif name == "kubectl" and args[:2] == ["config", "use-context"]:
     state.write_text(args[2])
-elif name in {{"devspace", "helm"}}:
+elif (name, args[0]) in (("devspace", "deploy"), ("devspace", "purge"), ("helm", "upgrade"), ("helm", "uninstall")):
     if mode == "client-error":
         raise SystemExit(37)
     if mode == "missing-release" and name == "helm":
@@ -81,7 +82,7 @@ elif name in {{"devspace", "helm"}}:
         result = subprocess.run(command, cwd=self.directory, env=env, capture_output=True, timeout=10)
         entries = [json.loads(line) for line in self.trace.read_text().splitlines()]
         CASES.append((recipe, mode, result.returncode))
-        operations = [entry for entry in entries if entry["args"][:1] != ["config"]]
+        operations = [entry for entry in entries if entry["args"] != ["config", "current-context"]]
         return result, operations
 
     def assert_bound(self, operations, context, profile="local"):
@@ -90,19 +91,20 @@ elif name in {{"devspace", "helm"}}:
         clients = [
             entry
             for entry in operations
-            if entry["tool"] in ("devspace", "kubectl")
+            if entry["tool"] == "devspace"
+            or (entry["tool"] == "kubectl" and entry["args"][:2] != ["config", "use-context"])
             or (entry["tool"] == "helm" and entry["args"][:1] not in offline_helm)
         ]
         self.assertTrue(clients, "positive control must dispatch a cluster client")
         for entry in clients:
             args = entry["args"]
             option = "--context" if entry["tool"] == "kubectl" else "--kube-context"
-            self.assertIn(option, args, f'{entry["tool"]} must receive an explicit context')
+            self.assertEqual(args.count(option), 1, f'{entry["tool"]} must receive an explicit context')
             self.assertEqual(args[args.index(option) + 1], context)
             if entry["tool"] == "devspace":
                 self.assertEqual(args[args.index("--profile") + 1], profile)
 
-    def test_wrong_or_unavailable_context_stops_before_operations(self):
+    def test_local_context_refusal(self):
         for recipe in GUARDED:
             for current, mode in (("fixture-other", "stable"), ("", "stable"), ("aster", "query-error")):
                 with self.subTest(recipe=recipe, current=current, mode=mode):
@@ -110,66 +112,72 @@ elif name in {{"devspace", "helm"}}:
                     self.assertNotEqual(result.returncode, 0, "unsafe or unavailable context must fail")
                     self.assertEqual(operations, [], "context refusal must precede all operations")
 
-    def test_empty_selected_context_is_refused(self):
         for recipe in GUARDED:
             with self.subTest(recipe=recipe):
                 result, operations = self.run_recipe(recipe, current="", selected="")
                 self.assertNotEqual(result.returncode, 0, "empty context must never fall back to ambient state")
                 self.assertEqual(operations, [])
 
-    def test_matching_default_context_dispatches_explicit_target(self):
-        for recipe in (*MUTATIONS, "stack-status"):
-            with self.subTest(recipe=recipe):
-                result, operations = self.run_recipe(recipe)
-                self.assertEqual(result.returncode, 0, result.stderr.decode())
-                self.assert_bound(operations, "aster")
+    def test_local_context_binding(self):
+        for recipe in CLUSTER_COMMANDS:
+            for selected, mode in (
+                (None, "stable"),
+                ("fixture alternate context", "stable"),
+                ("fixture alternate context", "flip"),
+                ("fixture's context $(printf unsafe > canary)", "stable"),
+            ):
+                with self.subTest(recipe=recipe, selected=selected, mode=mode):
+                    context = selected or "aster"
+                    profile = "apps" if selected and recipe in ("stack-up", "stack-down") else None
+                    result, operations = self.run_recipe(
+                        recipe, current=context, selected=selected, mode=mode, profile=profile
+                    )
+                    self.assertFalse((self.directory / "canary").exists(), "context must remain one inert argument")
+                    self.assertEqual(result.returncode, 0, result.stderr.decode())
+                    if mode == "flip":
+                        self.assertTrue(all(entry["ambient"] == "fixture-other" for entry in operations))
+                    self.assert_bound(operations, context, profile or "local")
 
-    def test_custom_context_and_profile_remain_supported(self):
-        context = "fixture alternate context"
-        for recipe in (*MUTATIONS, "stack-status"):
-            with self.subTest(recipe=recipe):
-                profile = "apps" if recipe.startswith("stack-") and recipe != "stack-status" else None
-                result, operations = self.run_recipe(recipe, current=context, selected=context, profile=profile)
-                self.assertEqual(result.returncode, 0, result.stderr.decode())
-                self.assert_bound(operations, context, profile or "local")
-
-    def test_context_change_after_guard_does_not_change_dispatched_target(self):
-        for recipe in (*MUTATIONS, "stack-status"):
-            with self.subTest(recipe=recipe):
-                result, operations = self.run_recipe(recipe, mode="flip")
-                self.assertEqual(result.returncode, 0, result.stderr.decode())
-                self.assertTrue(all(entry["ambient"] == "fixture-other" for entry in operations))
-                self.assert_bound(operations, "aster")
-
-    def test_custom_context_is_one_inert_shell_argument(self):
-        context = "fixture's context $(printf unsafe > canary)"
-        for recipe in (*MUTATIONS, "stack-status"):
-            with self.subTest(recipe=recipe):
-                result, operations = self.run_recipe(recipe, current=context, selected=context)
-                self.assertFalse((self.directory / "canary").exists(), "context must not execute shell substitutions")
-                self.assertEqual(result.returncode, 0, result.stderr.decode())
-                self.assert_bound(operations, context)
-
-    def test_client_failure_is_reported(self):
-        for recipe in MUTATIONS:
+    def test_local_client_failures(self):
+        for recipe, action in MUTATIONS.items():
             with self.subTest(recipe=recipe):
                 result, operations = self.run_recipe(recipe, mode="client-error")
-                self.assertTrue(operations, "failure control must reach the fake client")
+                self.assertEqual(operations[-1]["args"][0], action, "must reach the failing client")
                 self.assertNotEqual(result.returncode, 0, "native client failure must propagate")
 
-    def test_absent_release_is_successful_teardown(self):
         result, operations = self.run_recipe("chart-uninstall", mode="missing-release")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        self.assertTrue(operations)
+        self.assertEqual(operations[-1]["args"][0], "uninstall")
+        self.assertIn("--ignore-not-found", operations[-1]["args"])
 
-    def test_bootstrap_binds_deployment_and_status(self):
+    def test_local_bootstrap_target(self):
         result, operations = self.run_recipe("stack-bootstrap", current="fixture-other", selected="fixture-selected", profile="apps")
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         self.assert_bound(operations, "fixture-selected", "apps")
+        commands = [(op["tool"], op["args"][0]) for op in operations]
+        self.assertEqual(commands[0], ("minikube", "status"))
+        self.assertEqual(operations[0]["args"], ["status", "--profile=fixture-profile"])
+        self.assertNotIn(("minikube", "start"), commands)
+        switch = commands.index(("kubectl", "config"))
+        self.assertEqual(operations[switch]["args"], ["config", "use-context", "fixture-selected"])
+        load = commands.index(("docker", "exec"))
+        self.assertEqual(operations[load]["args"][1:3], ["-i", "fixture-profile"])
+        self.assertIn("images import", operations[load]["args"][-1])
+        deploy = commands.index(("devspace", "deploy"))
+        self.assertLess(switch, load)
+        self.assertLess(load, deploy)
+        self.assertTrue(
+            any(op["tool"] == "kubectl" and "pods" in op["args"] for op in operations[deploy + 1:]),
+            "bootstrap must check pod status",
+        )
 
 
 if __name__ == "__main__":
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(LocalStackContext))
-    if not result.wasSuccessful():
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(LocalStackContext)
+    names = [case.id().split(".")[-1].removeprefix("test_") for case in suite]
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful() or result.skipped or not names:
         raise SystemExit(1)
+    for name in names:
+        print("TOOLING_PASS", name)
     print(f"LOCAL_STACK_CONTEXT_OK: {len(CASES)} recipe cases")

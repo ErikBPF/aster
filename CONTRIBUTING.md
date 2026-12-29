@@ -14,10 +14,11 @@ devenv shell          # cargo, clippy, rustfmt, kubectl, helm, kubeconform, devs
 just                  # lists every recipe
 just check            # cargo check --workspace --all-targets
 just test             # unit tests, every crate
+just bdd-fixtures     # verify disposable services with Podman and Docker Compose
 just bdd-map          # regenerate the journey and module index
 just bdd              # run the inventory and both strict Cucumber suites
 just features         # checks each *.feature has a Feature and Scenario
-just repo-check       # binding for features/repo-setup.feature
+just bdd-tooling      # verify repository, image, chart and local recipe checks
 just providers-check  # ports, providers and selection sites match the matrix
 just ci               # includes chart lint and the managed deployment fixture
 ```
@@ -58,7 +59,7 @@ verify the handoff across owners in the journey.
 The engine paths above illustrate placement. For a working example, follow
 [session state](crates/core/src/session-state.feature) beside
 [`SessionRegistry`](crates/core/src/state.rs) to its [binding](crates/core/tests/features.rs).
-The [inventory](crates/server/tests/behavior_map.rs) scans `crates/`, `features/`,
+The [inventory](crates/server/tests/behavior_map.rs) scans root-level contracts, `docker/`, `crates/`, `features/`,
 `charts/aster/` and `terraform/access-policy/`. Declare each new contract’s
 [capability and definition](docs/bdd.md#contract-placement) at feature level.
 The core and server runners each search their

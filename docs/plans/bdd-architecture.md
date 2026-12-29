@@ -84,7 +84,7 @@ Review identified a mismatch between the browser and a draft selection step. The
 
 On `feat/bdd-pilot` based on `2690cff`, the focused server runs for `@catalog-assets-isolation`, `@legacy-navigation` and `@oidc-browser` passed seven scenarios and 28 steps. The catalog journey passed seven steps. An out-of-shell catalog run lacked Playwright. In the project shell, `just ci` passed with 34 core and 125 server Cucumber cases, including all six journey examples, and emitted `BDD_BOUND_OK`. The workspace also reported 389 passing Rust tests and 46 ignored. Two chart renders each skipped one resource during schema validation. Docker and remote test command changes were checked with `just --dry-run` only. No live provider or engine proof follows from this run.
 
-`just bdd-complete` exited 1 with 45 files outside the Cucumber suites. The 315 remaining draft cases span 33 files. The other 12 files have separate checks for 42 cases. Keep this distinction visible while migrating the next capability. Start with [managed access](../../crates/server/src/terraform-access.feature) and its engine handoff. The [MCP draft](../../crates/server/features/ai-mcp-connections.feature) still assumes writable administration. Resolve that assumption against Terraform-only shared settings before implementing its scenarios.
+`just bdd-complete` exited 1 with 45 files outside the Cucumber suites. The 315 remaining draft cases span 33 files. The other 12 files have separate checks for 42 cases. Keep this distinction visible while migrating the next capability. Start with [managed access](../../crates/server/src/terraform-access.feature) and its engine handoff. The subsequent [legacy MCP contract](../../crates/server/src/mcp-access.feature) covers writable registrations outside [managed mode](../../crates/server/src/managed-mcp.feature).
 
 ## Managed access pilot
 
@@ -262,10 +262,9 @@ the unchanged target and audit trail after rejected updates.
 **Limits.** The router denies promotion through Sync. The separate adapter
 tests cover explicit pull request retries. These fixtures do not exercise
 a deployed GitHub policy. No Sync runtime change or data migration was
-needed. Keep the [clean advance draft](../../crates/server/features/notebook-remote-sync.feature)
-open until the team decides whether Sync should refresh a clean editor
-or remain push-only. Check the team router and browser together when
-binding that decision.
+needed. The subsequent [Team Sync decision](../../crates/server/src/notebook-remote-sync.feature)
+keeps Sync push-only. Refresh requires [explicit Pull](../../crates/core/src/workspace-checkout.feature)
+in a recoverable workspace.
 
 **Final validation.** `just bdd-map` regenerated the index. `just ci`
 passed locally with `BDD_BOUND_OK`, 34 core and 184 server scenarios

@@ -122,14 +122,18 @@ def generate_trino_config(work, values):
         "impersonation": [{"original_user": "^aster_service$",
                            "new_user": "fixture_admin|alice|bob", "allow": True}],
         "catalogs": [
-            {"user": "^fixture_admin$", "catalog": "^(polaris|tpch|payroll)$", "allow": "all"},
+            {"user": "^fixture_admin$", "catalog": "^(polaris|tpch|payroll|foreign_catalog)$", "allow": "all"},
             {"user": "^(alice|bob)$", "catalog": "^polaris$", "allow": "read-only"},
         ],
         "schemas": [{"user": "^fixture_admin$", "catalog": "^polaris$",
                      "schema": "^sales$", "owner": True},
                     {"user": "^fixture_admin$", "catalog": "^payroll$",
-                     "schema": "^hr$", "owner": True}],
+                     "schema": "^hr$", "owner": True},
+                    {"user": "^fixture_admin$", "catalog": "^foreign_catalog$",
+                     "schema": "^private$", "owner": True}],
         "tables": [
+            {"user": "^fixture_admin$", "catalog": "^foreign_catalog$", "schema": "^private$",
+             "privileges": ["SELECT", "INSERT", "OWNERSHIP"]},
             {"user": "^fixture_admin$", "catalog": "^payroll$", "schema": "^hr$",
              "privileges": ["SELECT", "INSERT", "OWNERSHIP"]},
             {"user": "^fixture_admin$", "catalog": "^polaris$", "schema": "^sales$",
@@ -145,6 +149,7 @@ def generate_trino_config(work, values):
         ],
     }
     write(config / "rules.json", json.dumps(rules))
+    write(catalog / "foreign_catalog.properties", "connector.name=memory\n")
     write(catalog / "payroll.properties", "connector.name=memory\n")
     write(catalog / "tpch.properties", "connector.name=tpch\n")
     write(catalog / "polaris.properties", "\n".join((
@@ -275,7 +280,6 @@ def aster_adapter(work, values, cert, token, *, red):
     write(expired_file, jwt(values, expires=-5))
     env = {**os.environ,
            "RUSTC_WRAPPER": "",
-           "CARGO_TARGET_DIR": str(ROOT.parent.parent / "target"),
            "V3B1B_TRINO_ENDPOINT": "https://127.0.0.1:" + values["V3B1B_TRINO_PORT"],
            "V3B1B_TRINO_TOKEN_FILE": str(token_file),
            "V3B1B_TRINO_EXPIRED_TOKEN_FILE": str(expired_file),
@@ -313,7 +317,7 @@ def aster_adapter(work, values, cert, token, *, red):
         thread.start()
     try:
         result = subprocess.run(
-            [str(cargo), "test", "-p", "aster-engines", "--test", "trino_data_policy",
+            [str(cargo), "test", "--workspace", "--test", "trino_data_policy",
              "verified_subject_reaches_trino_table_policy", "--", "--ignored", "--exact", "--nocapture"],
             cwd=ROOT, env=env, capture_output=True, text=True,
         )
@@ -338,13 +342,16 @@ def aster_adapter(work, values, cert, token, *, red):
     if red:
         return
     result = subprocess.run(
-        [str(cargo), "test", "-p", "aster-server", "--test", "trino_policy_live",
+        [str(cargo), "test", "--workspace", "--test", "trino_policy_live",
          "protected_rest_and_connect_use_trino_table_policy", "--", "--ignored", "--exact", "--nocapture"],
         cwd=ROOT, env=env, capture_output=True, text=True,
     )
     output = redacted(result.stdout + result.stderr, {**values, "V3B1B_JWT": token})
     if result.returncode or "1 passed" not in output:
         raise RuntimeError("route GREEN did not select and pass its test: " + output[-1400:])
+    for line in result.stdout.splitlines():
+        if line.startswith("FIXTURE_PASS "):
+            print(line, flush=True)
     print("V3B1B_ASTER_ROUTE_GREEN", flush=True)
 
 
@@ -427,6 +434,10 @@ def main():
                                "SELECT id, label FROM polaris.sales.orders ORDER BY id")
             if rows != [[1, "alpha"], [2, "beta"]]:
                 raise AssertionError("authenticated admin Iceberg seed rows did not match")
+            probe = "SELECT id, label FROM polaris.sales.storage_probe ORDER BY id"
+            if trino_query(trino, context, service_token, "fixture_admin", probe) != rows:
+                raise AssertionError("missing same-catalog table positive control")
+            expect_query_denied(trino, context, service_token, "alice", probe, "Access Denied")
             print("V3B1B_ICEBERG_SEEDED", flush=True)
             alice = trino_query(trino, context, service_token, "alice",
                                 "SELECT id, label FROM polaris.sales.orders ORDER BY id")
@@ -446,6 +457,13 @@ def main():
                 raise AssertionError("missing payroll positive control")
             expect_query_denied(trino, context, service_token, "alice", payroll, "Access Denied")
             print("PAYROLL_DENIAL_OK", flush=True)
+            trino_query(trino, context, service_token, "fixture_admin", "CREATE SCHEMA foreign_catalog.private")
+            trino_query(trino, context, service_token, "fixture_admin",
+                        "CREATE TABLE foreign_catalog.private.orders AS SELECT 'foreign-control' AS marker")
+            foreign = "SELECT * FROM foreign_catalog.private.orders"
+            if trino_query(trino, context, service_token, "fixture_admin", foreign) != [["foreign-control"]]:
+                raise AssertionError("missing foreign orders positive control")
+            expect_query_denied(trino, context, service_token, "alice", foreign, "Access Denied")
             qualified = "SELECT * FROM tpch.tiny.orders LIMIT 1"
             if len(trino_query(trino, context, service_token, "fixture_admin", qualified)) != 1:
                 raise AssertionError("missing cross-catalog positive control")
