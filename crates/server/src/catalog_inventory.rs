@@ -3,8 +3,10 @@ use aster_core::{authorize, Action, CatalogId, CoreError, Principal, Result};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::OnceCell;
 
 use crate::{
+    contract_reads::{protected, protected_bundle},
     odcs_intake::{read_regular, MAX_CONFIG_BYTES},
     AppState,
 };
@@ -33,7 +35,7 @@ fn undisclosed() -> Value {
 }
 
 async fn current_principal(state: &AppState, headers: &HeaderMap) -> Result<Principal> {
-    let principal = crate::current_identity::current_principal(state, headers, false)
+    let principal = crate::contract_reads::caller(state, headers)
         .await
         .map_err(|_| denied())?;
     authorize(&principal, Action::ReadNotebook)?;
@@ -62,7 +64,7 @@ pub(crate) async fn visible(
     if !crate::catalog_metadata_visible(state, principal, id) {
         return false;
     }
-    if state.compiled_contracts.is_none() {
+    if live_inventory(state.compiled_contracts.is_some(), protected(state, id)) {
         return true;
     }
     namespaces(state, principal, headers, id)
@@ -73,23 +75,61 @@ pub(crate) async fn visible(
 pub(crate) async fn all(state: &AppState, headers: &HeaderMap) -> Result<Vec<Value>> {
     let principal = current_principal(state, headers).await?;
     let token = crate::session_provider_token(state, headers).await;
-    let owners = owners(state).await?;
-    if owners.schemas.len() > 128 {
+    let mut scopes = Vec::new();
+    if !protected_bundle(state) {
+        for owner in owners(state).await?.schemas {
+            if !protected(state, &owner.catalog) {
+                scopes.push((owner.catalog, owner.namespace_segments));
+            }
+        }
+    }
+    for catalog in state
+        .config
+        .catalogs
+        .iter()
+        .filter(|c| c.protected && crate::catalog_metadata_visible(state, &principal, &c.id))
+    {
+        let adapter = state
+            .catalogs
+            .get(&CatalogId::new(&catalog.id))
+            .ok_or_else(denied)?;
+        let mut pending =
+            std::collections::VecDeque::from(adapter.list_namespaces_as(token.as_deref()).await?);
+        while let Some(namespace) = pending.pop_front() {
+            if scopes.len() + pending.len() >= 128 {
+                return Err(denied());
+            }
+            // Polaris validates each direct child. Failure to browse children
+            // cannot erase a parent the caller can already browse.
+            if namespace.segments.len() <= crate::ALL_TREE_MAX_DEPTH {
+                if let Ok(children) = adapter
+                    .list_child_namespaces_as(&namespace.segments, token.as_deref())
+                    .await
+                {
+                    pending.extend(children);
+                }
+            }
+            scopes.push((catalog.id.clone(), namespace.segments));
+        }
+    }
+    if scopes.len() > 128 {
         return Err(denied());
     }
     let mut inventories = Vec::new();
-    for owner in owners.schemas {
+    let protected_contracts = OnceCell::new();
+    for (catalog, segments) in scopes {
         let mut inventory = read_for_principal(
             state,
             &principal,
-            &owner.catalog,
-            &owner.namespace_segments,
+            &catalog,
+            &segments,
             token.as_deref(),
+            &protected_contracts,
         )
         .await?;
         if inventory["physical"]["status"] != "denied" {
-            inventory["catalog"] = json!(owner.catalog);
-            inventory["namespaceSegments"] = json!(owner.namespace_segments);
+            inventory["catalog"] = json!(catalog);
+            inventory["namespaceSegments"] = json!(segments);
             inventories.push(inventory);
         }
     }
@@ -114,7 +154,7 @@ pub(crate) async fn namespaces(
     id: &str,
 ) -> Result<Vec<aster_core::Namespace>> {
     crate::require_catalog_metadata(state, principal, id)?;
-    if state.compiled_contracts.is_none() {
+    if live_inventory(state.compiled_contracts.is_some(), protected(state, id)) {
         let token = crate::session_provider_token(state, headers).await;
         return state
             .catalogs
@@ -142,6 +182,7 @@ pub(crate) async fn namespaces(
             id,
             &owner.namespace_segments,
             token.as_deref(),
+            &OnceCell::new(),
         )
         .await?;
         if inventory["physical"]["status"] == "unknown" {
@@ -172,7 +213,7 @@ pub(crate) async fn child_namespaces(
     segments: &[String],
 ) -> Result<Vec<aster_core::Namespace>> {
     crate::require_catalog_metadata(state, principal, id)?;
-    if state.compiled_contracts.is_some() {
+    if !live_inventory(state.compiled_contracts.is_some(), protected(state, id)) {
         return Ok(Vec::new());
     }
     let token = crate::session_provider_token(state, headers).await;
@@ -192,7 +233,7 @@ pub(crate) async fn tables(
     segments: &[String],
 ) -> Result<Vec<aster_core::TableDescriptor>> {
     crate::require_catalog_metadata(state, principal, id)?;
-    if state.compiled_contracts.is_none() {
+    if live_inventory(state.compiled_contracts.is_some(), protected(state, id)) {
         let token = crate::session_provider_token(state, headers).await;
         return state
             .catalogs
@@ -203,7 +244,15 @@ pub(crate) async fn tables(
     }
     let inventory = if state.access.is_some() {
         let token = crate::session_provider_token(state, headers).await;
-        read_for_principal(state, principal, id, segments, token.as_deref()).await?
+        read_for_principal(
+            state,
+            principal,
+            id,
+            segments,
+            token.as_deref(),
+            &OnceCell::new(),
+        )
+        .await?
     } else {
         read(state, headers, id, segments).await?
     };
@@ -226,7 +275,15 @@ pub(crate) async fn read(
 ) -> Result<Value> {
     let principal = current_principal(state, headers).await?;
     let token = crate::session_provider_token(state, headers).await;
-    read_for_principal(state, &principal, catalog_id, segments, token.as_deref()).await
+    read_for_principal(
+        state,
+        &principal,
+        catalog_id,
+        segments,
+        token.as_deref(),
+        &OnceCell::new(),
+    )
+    .await
 }
 
 async fn read_for_principal(
@@ -235,47 +292,71 @@ async fn read_for_principal(
     catalog_id: &str,
     segments: &[String],
     token: Option<&str>,
+    protected_contracts: &OnceCell<Value>,
 ) -> Result<Value> {
     let segments = aster_core::catalog::namespace_segments("", segments)?;
     let bundle = state.compiled_contracts.as_ref().ok_or_else(denied)?;
-    let owners = owners(state).await?;
-    let mut seen = std::collections::HashSet::new();
-    if owners.format_version != 1
-        || owners.version.trim().is_empty()
-        || owners.schemas.len() > 128
-        || owners.schemas.iter().any(|owner| {
-            owner.catalog.is_empty()
-                || aster_core::catalog::namespace_segments("", &owner.namespace_segments).is_err()
-                || !seen.insert((&owner.catalog, &owner.namespace_segments))
-                || if let Some(teams) = &state.team_git_targets {
-                    !teams.contains_team(&owner.team)
-                } else {
-                    !state
-                        .team_workspaces
-                        .as_ref()
-                        .is_some_and(|teams| teams.contains_team(&owner.team))
-                }
-        })
-    {
-        return Err(denied());
-    }
-    // Global grant failures must not distinguish a configured schema from an
-    // unknown one either. Resolve them before either undisclosed outcome.
-    let contracts = crate::contract_reads::read_for_principal(state, principal, None).await?;
-    let Some(owner) = owners
-        .schemas
-        .iter()
-        .find(|owner| owner.catalog == catalog_id && owner.namespace_segments == segments)
-    else {
-        return Ok(undisclosed());
-    };
-    let is_owner = if let Some(teams) = &state.team_git_targets {
-        teams.member(&owner.team, principal).is_ok()
+    let legacy_contracts;
+    let (contracts, all_tables, owners_version) = if protected(state, catalog_id) {
+        if token.is_none() || !crate::catalog_metadata_visible(state, principal, catalog_id) {
+            return Ok(undisclosed());
+        }
+        // The contract projection can list every mapped namespace. Share it only
+        // within this caller's request, including an unavailable projection.
+        let contracts = protected_contracts
+            .get_or_init(|| async {
+                crate::contract_reads::inventory_contracts(state, principal, token)
+                    .await
+                    .unwrap_or_else(|_| json!({"contracts":[]}))
+            })
+            .await;
+        (contracts, true, None)
     } else {
-        state
-            .team_workspaces
-            .as_ref()
-            .is_some_and(|teams| teams.member(&owner.team, principal).is_ok())
+        if protected_bundle(state) {
+            return Ok(undisclosed());
+        }
+        let owners = owners(state).await?;
+        let mut seen = std::collections::HashSet::new();
+        if owners.format_version != 1
+            || owners.version.trim().is_empty()
+            || owners.schemas.len() > 128
+            || owners.schemas.iter().any(|owner| {
+                owner.catalog.is_empty()
+                    || aster_core::catalog::namespace_segments("", &owner.namespace_segments)
+                        .is_err()
+                    || !seen.insert((&owner.catalog, &owner.namespace_segments))
+                    || if let Some(teams) = &state.team_git_targets {
+                        !teams.contains_team(&owner.team)
+                    } else {
+                        !state
+                            .team_workspaces
+                            .as_ref()
+                            .is_some_and(|teams| teams.contains_team(&owner.team))
+                    }
+            })
+        {
+            return Err(denied());
+        }
+        // Global grant failures must not distinguish a configured schema from an
+        // unknown one either. Resolve them before either undisclosed outcome.
+        legacy_contracts =
+            crate::contract_reads::read_for_principal(state, principal, None).await?;
+        let Some(owner) = owners
+            .schemas
+            .iter()
+            .find(|owner| owner.catalog == catalog_id && owner.namespace_segments == segments)
+        else {
+            return Ok(undisclosed());
+        };
+        let is_owner = if let Some(teams) = &state.team_git_targets {
+            teams.member(&owner.team, principal).is_ok()
+        } else {
+            state
+                .team_workspaces
+                .as_ref()
+                .is_some_and(|teams| teams.member(&owner.team, principal).is_ok())
+        };
+        (&legacy_contracts, is_owner, Some(owners.version))
     };
     let admitted: Vec<_> = bundle
         .physical_bindings
@@ -299,7 +380,7 @@ async fn read_for_principal(
         })
         .collect();
     let unavailable = || json!({"physical":{"status":"unknown"},"entries":[]});
-    if !is_owner && admitted.is_empty() {
+    if !all_tables && admitted.is_empty() {
         return Ok(undisclosed());
     }
     if let Err(error) = crate::require_catalog_metadata(state, principal, catalog_id) {
@@ -338,7 +419,7 @@ async fn read_for_principal(
             .iter()
             .filter(|(binding, _)| binding.physical_name == descriptor.table.name)
             .collect();
-        if !is_owner && bindings.is_empty() {
+        if !all_tables && bindings.is_empty() {
             continue;
         }
         let mut coverage = Vec::new();
@@ -370,6 +451,21 @@ async fn read_for_principal(
     }
     entries.sort_by(|a, b| a["physicalName"].as_str().cmp(&b["physicalName"].as_str()));
     Ok(
-        json!({"physical":{"status":"present","observedAt":crate::now()},"ownersVersion":owners.version,"entries":entries}),
+        json!({"physical":{"status":"present","observedAt":crate::now()},"ownersVersion":owners_version,"entries":entries}),
     )
+}
+
+fn live_inventory(has_bundle: bool, protected: bool) -> bool {
+    !has_bundle || protected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protected_inventory_includes_uncontracted_tables() {
+        assert!(live_inventory(true, true));
+        assert!(!live_inventory(true, false));
+        assert!(live_inventory(false, false));
+    }
 }

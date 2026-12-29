@@ -2238,9 +2238,16 @@ async fn catalog_detail(
     let selected_table = selected_descriptor.as_ref().map(|d| &d.table);
     let contract =
         if let Some(table) = selected_table.filter(|_| state.compiled_contracts.is_some()) {
-            let current = current_identity::current_principal(&state, &headers, false).await?;
-            catalog_analysis::contract(&state, &current, &query.catalog, table, &details["columns"])
-                .await
+            let current = contract_reads::caller(&state, &headers).await?;
+            catalog_analysis::contract(
+                &state,
+                &current,
+                &headers,
+                &query.catalog,
+                table,
+                &details["columns"],
+            )
+            .await
         } else {
             None
         };
@@ -2613,7 +2620,7 @@ async fn complete_editor(
         return complete(State(state), headers, Query(params)).await;
     };
     let principal = if state.compiled_contracts.is_some() && params.selection.is_some() {
-        current_identity::current_principal(&state, &headers, false).await?
+        contract_reads::caller(&state, &headers).await?
     } else {
         principal(&state, &headers).await?
     };
@@ -2664,13 +2671,18 @@ async fn complete_editor(
         let Some(selection) = params.selection else {
             return Ok(Json(items));
         };
-        // Check current object access without an upstream schema read per keypress.
-        let data = contract_reads::read_for_principal(
+        let token = session_provider_token(&state, &headers).await;
+        let data = contract_reads::read_as(
             &state,
             &principal,
             Some((&selection.path, &selection.sha256)),
+            token.as_deref(),
         )
         .await?;
+        // A partially visible contract cannot supply even a physical table name.
+        if data["declared"].pointer(&selection.object).is_none() {
+            return Ok(Json(items));
+        }
         let mut bindings = bundle
             .physical_bindings
             .iter()

@@ -1,12 +1,13 @@
-//! Contract admission is independent of physical metadata and query grants.
+//! Protected contract details follow caller browse. Legacy bundles use team grants.
 use crate::{
     odcs_intake::{read_regular, CompiledBundle, MAX_CONFIG_BYTES},
     AppState,
 };
-use aster_core::{CoreError, Principal, Result};
+use aster_core::{CatalogId, CoreError, Principal, Result};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -55,10 +56,9 @@ async fn prepare_inner(
     object: &str,
     bounded: bool,
 ) -> Result<Value> {
-    let principal = crate::current_identity::current_principal(state, headers, false)
-        .await
-        .map_err(|_| denied())?;
-    let context = read_for_principal(state, &principal, Some((path, digest))).await?;
+    let principal = caller(state, headers).await?;
+    let token = crate::session_provider_token(state, headers).await;
+    let context = read_as(state, &principal, Some((path, digest)), token.as_deref()).await?;
     let index = object
         .strip_prefix("/schema/")
         .and_then(|s| s.parse::<usize>().ok())
@@ -106,7 +106,7 @@ async fn prepare_inner(
                     .await
                     .unwrap_or_else(|_| Err(CoreError::Catalog("observation deadline".into())))
                 } else {
-                    catalog.table_schema(&table).await
+                    catalog.table_schema_as(&table, token.as_deref()).await
                 };
                 match observed {
                     Ok(schema)
@@ -195,20 +195,57 @@ pub(crate) async fn read(
     headers: &HeaderMap,
     selection: Option<(&str, &str)>,
 ) -> Result<Value> {
-    let principal = crate::current_identity::current_principal(state, headers, false)
-        .await
-        .map_err(|_| denied())?;
-    read_for_principal(state, &principal, selection).await
+    let principal = caller(state, headers).await?;
+    let token = crate::session_provider_token(state, headers).await;
+    read_as(state, &principal, selection, token.as_deref()).await
 }
 
-/// Reuse the inventory operation's freshly verified identity, never refresh a
-/// second time and combine different membership snapshots in one decision.
-pub(crate) async fn read_for_principal(
-    state: &AppState,
-    principal: &Principal,
-    selection: Option<(&str, &str)>,
-) -> Result<Value> {
-    let bundle = state.compiled_contracts.clone().ok_or_else(denied)?;
+pub(crate) fn protected(state: &AppState, id: &str) -> bool {
+    state
+        .config
+        .catalogs
+        .iter()
+        .any(|c| c.id == id && c.protected)
+}
+
+pub(crate) fn protected_bundle(state: &AppState) -> bool {
+    state.compiled_contracts.as_ref().is_some_and(|bundle| {
+        bundle
+            .documents
+            .iter()
+            .all(|doc| protected(state, &doc.selection.target))
+            && bundle
+                .physical_bindings
+                .iter()
+                .flat_map(|config| &config.bindings)
+                .all(|binding| protected(state, &binding.catalog))
+    })
+}
+
+pub(crate) async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Principal> {
+    if state.current_identity.is_none() && protected_bundle(state) {
+        let (principal, verified, token) = crate::principal_with_session(state, headers)
+            .await
+            .map_err(|_| denied())?;
+        if verified && token.is_some() {
+            return Ok(principal);
+        }
+        return Err(denied());
+    }
+    crate::current_identity::current_principal(state, headers, false)
+        .await
+        .map_err(|_| denied())
+}
+
+async fn legacy_grants(state: &AppState) -> Result<Grants> {
+    if protected_bundle(state) {
+        return Ok(Grants {
+            format_version: 1,
+            version: "polaris".into(),
+            grants: vec![],
+        });
+    }
+    let bundle = state.compiled_contracts.as_ref().ok_or_else(denied)?;
     let input = bundle.clone();
     // Re-read grants on every request, including cached documents.
     let grants = tokio::task::spawn_blocking(move || grants(&input))
@@ -227,6 +264,121 @@ pub(crate) async fn read_for_principal(
     }) {
         return Err(denied());
     }
+    Ok(grants)
+}
+
+// Request-local only. One caller lookup per catalog and namespace, including failures.
+type Listings = HashMap<(String, Vec<String>), HashSet<String>>;
+
+async fn visible_objects(
+    state: &AppState,
+    principal: &Principal,
+    token: Option<&str>,
+    document: &crate::odcs_intake::Selection,
+    listings: &mut Listings,
+) -> Result<Option<usize>> {
+    let bundle = state.compiled_contracts.as_ref().ok_or_else(denied)?;
+    let bindings = bundle
+        .physical_bindings
+        .iter()
+        .flat_map(|config| &config.bindings)
+        .filter(|b| b.path == document.path);
+    if !protected(state, &document.target)
+        && !bindings.clone().any(|b| protected(state, &b.catalog))
+    {
+        return Ok(None);
+    }
+    // A binding in another catalog cannot authorize this protected artifact.
+    if bindings.clone().any(|b| b.catalog != document.target) {
+        return Ok(Some(0));
+    }
+    let Some(token) = token.filter(|s| !s.is_empty()) else {
+        return Ok(Some(0));
+    };
+    let mut count = 0;
+    for binding in bindings {
+        if !protected(state, &binding.catalog)
+            || !crate::catalog_metadata_visible(state, principal, &binding.catalog)
+        {
+            continue;
+        }
+        let key = (binding.catalog.clone(), binding.namespace_segments.clone());
+        if !listings.contains_key(&key) {
+            if listings.len() >= 128 {
+                return Err(denied());
+            }
+            let catalog = state
+                .catalogs
+                .get(&CatalogId::new(&binding.catalog))
+                .ok_or_else(denied)?;
+            let descriptors = catalog
+                .list_descriptors_qualified_as(&binding.namespace_segments, Some(token))
+                .await
+                .unwrap_or_default();
+            let mut names = HashSet::new();
+            if descriptors.len() > 4096
+                || descriptors.into_iter().any(|d| {
+                    d.table.namespace_segments != binding.namespace_segments
+                        || d.table.name.is_empty()
+                        || !names.insert(d.table.name)
+                })
+            {
+                return Err(denied());
+            }
+            listings.insert(key.clone(), names);
+        }
+        if listings[&key].contains(&binding.physical_name) {
+            count += 1;
+        }
+    }
+    Ok(Some(count))
+}
+
+/// Legacy callers have no bearer token and cannot access protected mappings.
+pub(crate) async fn read_for_principal(
+    state: &AppState,
+    principal: &Principal,
+    selection: Option<(&str, &str)>,
+) -> Result<Value> {
+    read_as(state, principal, selection, None).await
+}
+
+pub(crate) async fn read_as(
+    state: &AppState,
+    principal: &Principal,
+    selection: Option<(&str, &str)>,
+    token: Option<&str>,
+) -> Result<Value> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        project(state, principal, selection, token, true),
+    )
+    .await
+    .map_err(|_| denied())?
+}
+
+pub(crate) async fn inventory_contracts(
+    state: &AppState,
+    principal: &Principal,
+    token: Option<&str>,
+) -> Result<Value> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        project(state, principal, None, token, false),
+    )
+    .await
+    .map_err(|_| denied())?
+}
+
+async fn project(
+    state: &AppState,
+    principal: &Principal,
+    selection: Option<(&str, &str)>,
+    token: Option<&str>,
+    include_headers: bool,
+) -> Result<Value> {
+    let bundle = state.compiled_contracts.as_ref().ok_or_else(denied)?;
+    let grants = legacy_grants(state).await?;
     let admitted = |path: &str, digest: &str| {
         grants.grants.iter().any(|g| {
             g.path == path
@@ -243,25 +395,80 @@ pub(crate) async fn read_for_principal(
                 })
         })
     };
-    if let Some((path, digest)) = selection {
-        if !admitted(path, digest) {
+    let mut contracts = Vec::new();
+    let mut listings = Listings::new();
+    for artifact in &bundle.documents {
+        let doc = &artifact.selection;
+        if selection.is_some_and(|(path, digest)| path != doc.path || digest != doc.sha256) {
+            continue;
+        }
+        let visible = visible_objects(state, principal, token, doc, &mut listings).await?;
+        match visible {
+            Some(0) => continue,
+            None if !admitted(&doc.path, &doc.sha256) => continue,
+            _ => {}
+        }
+        if selection.is_some() {
+            let mut provenance = json!({"bundle":bundle.bundle,"version":bundle.version,"manifestSha256":bundle.manifest_sha256,
+                "path":doc.path,"sha256":doc.sha256,"target":doc.target});
+            if visible.is_none() {
+                provenance["grantsVersion"] = json!(grants.version);
+            }
+            return detail(artifact, provenance, visible);
+        }
+        if include_headers
+            || visible.is_none_or(|count| count == artifact.document.projection.schema.len())
+        {
+            contracts.push(json!({"path":doc.path,"sha256":doc.sha256,"id":doc.id,"version":doc.version,"target":doc.target}));
+        }
+    }
+    if selection.is_some() {
+        return Err(denied());
+    }
+    Ok(json!({"contracts":contracts}))
+}
+
+fn detail(
+    artifact: &crate::odcs_intake::CompiledArtifact,
+    provenance: Value,
+    visible: Option<usize>,
+) -> Result<Value> {
+    if let Some(count) = visible {
+        if count == 0 {
             return Err(denied());
         }
-        let artifact = bundle
-            .documents
-            .iter()
-            .find(|d| d.selection.path == path && d.selection.sha256 == digest)
-            .ok_or_else(denied)?;
-        let original_source = std::str::from_utf8(&artifact.document.source)
-            .map_err(|_| CoreError::Invalid("ODCS input is not UTF-8".into()))?;
-        return Ok(
-            json!({"declared":artifact.document.raw,"originalSource":original_source,"provenance":{"bundle":bundle.bundle,"version":bundle.version,
-            "manifestSha256":bundle.manifest_sha256,"path":path,"sha256":digest,"target":artifact.selection.target,"grantsVersion":grants.version}}),
+        if count != artifact.document.projection.schema.len() {
+            return Ok(
+                json!({"declared":{"id":artifact.selection.id,"version":artifact.selection.version},"provenance":provenance}),
+            );
+        }
+    }
+    let original_source = std::str::from_utf8(&artifact.document.source)
+        .map_err(|_| CoreError::Invalid("ODCS input is not UTF-8".into()))?;
+    Ok(
+        json!({"declared":artifact.document.raw,"originalSource":original_source,"provenance":provenance}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn protected_projection_hides_unlisted_objects() {
+        let source = json!({"apiVersion":"v3.2.0","kind":"DataContract","id":"sales","version":"1.0.0","status":"draft",
+            "schema":[{"name":"orders","properties":[]},{"name":"customer","properties":[]}]}).to_string();
+        let artifact = crate::odcs_intake::CompiledArtifact {
+            selection: serde_json::from_value(json!({"path":"compiled/sales.yaml","target":"polaris","sha256":"pin","id":"sales","version":"1.0.0"})).unwrap(),
+            document: aster_core::odcs::OdcsDocument::parse(source.as_bytes()).unwrap()
+        };
+        assert_eq!(
+            detail(&artifact, json!({}), Some(1)).unwrap(),
+            json!({"declared":{"id":"sales","version":"1.0.0"},"provenance":{}})
+        );
+        assert!(detail(&artifact, json!({}), Some(0)).is_err());
+        assert_eq!(
+            detail(&artifact, json!({}), Some(2)).unwrap()["originalSource"],
+            source
         );
     }
-    Ok(
-        json!({"contracts":bundle.documents.iter().filter(|d| admitted(&d.selection.path, &d.selection.sha256)).map(|d|
-        json!({"path":d.selection.path,"sha256":d.selection.sha256,"id":d.selection.id,"version":d.selection.version,"target":d.selection.target})
-    ).collect::<Vec<_>>()}),
-    )
 }
