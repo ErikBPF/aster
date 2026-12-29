@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Binding for crates/server/features/db-schema-search-path.feature: runs migration 0004
+# Binding for crates/server/src/db-schema-search-path.feature: runs migration 0004
 # as a role whose schema is not public and which has no right to public, then checks the
 # registration is carried over. No cluster is needed; the PostgreSQL is disposable.
 set -euo pipefail

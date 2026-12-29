@@ -99,3 +99,56 @@ async fn redirect(world: &mut Contract, location: String) {
 async fn status(world: &mut Contract, code: u16) {
     status_is(world, code).await;
 }
+
+#[given("a session last used more than ASTER_SESSION_TTL_SECONDS ago")]
+async fn idle(world: &mut Contract) {
+    let state = world.state();
+    let expired = state
+        .sessions
+        .create("alice", vec![Role::Editor], vec![], None, 1)
+        .await
+        .unwrap();
+    world.session_cookie = Some(format!("aster_session={}", expired.sid));
+    world.scenario_router = Some(app_recorded(state));
+}
+
+#[given("the session store is unreachable")]
+async fn outage(world: &mut Contract) {
+    world.fail_sessions = true;
+    world.session_cookie = Some(format!("aster_session={}", aster_core::new_sid().unwrap()));
+    world.scenario_router = Some(world.build());
+}
+
+#[when("the client requests \"/api/notebooks\" with its cookie")]
+#[when("the client requests \"/api/notebooks\" with a session cookie")]
+async fn with_cookie(world: &mut Contract) {
+    let mut req = caller("GET", "/api/notebooks", Some("alice"), "editor", None);
+    world
+        .send(caller(
+            "GET",
+            "/api/notebooks",
+            Some("alice"),
+            "editor",
+            None,
+        ))
+        .await;
+    assert_eq!(world.status, Some(StatusCode::OK));
+    req.headers_mut().insert(
+        header::COOKIE,
+        world.session_cookie.as_ref().unwrap().parse().unwrap(),
+    );
+    world.send(req).await;
+}
+
+#[then("the dev identity seam is not used as a fallback")]
+fn no_fallback(world: &mut Contract) {
+    assert_eq!(
+        world.json.as_ref().unwrap()["error"],
+        "session store unavailable"
+    );
+}
+
+#[then("the error identifies an expired session")]
+fn expired_session(world: &mut Contract) {
+    assert_eq!(world.json.as_ref().unwrap()["error"], "session expired");
+}

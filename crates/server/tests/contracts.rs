@@ -603,7 +603,7 @@ impl Contract {
                 id: EngineId::new(id.clone()),
                 kind: "stub".into(),
                 endpoint: "http://engine.invalid".into(),
-                routing_group: None,
+                routing_group: Some("adhoc".into()),
             },
             calls: Arc::clone(&self.calls),
             refusal: Arc::clone(&self.refusal),
@@ -1626,7 +1626,7 @@ async fn body_is(world: &mut Contract, expected: String) {
     assert_eq!(world.body.trim(), expected);
 }
 
-#[then(expr = "each engine reports id, kind, endpoint and health")]
+#[then(expr = "each engine reports id, kind, endpoint, routing group and health")]
 async fn engines_have_fields(world: &mut Contract) {
     let engines = world
         .json
@@ -1635,7 +1635,7 @@ async fn engines_have_fields(world: &mut Contract) {
         .expect("engine array");
     assert!(!engines.is_empty(), "no engines listed");
     for engine in engines {
-        for field in ["id", "kind", "endpoint", "health"] {
+        for field in ["id", "kind", "endpoint", "routing_group", "health"] {
             assert!(
                 engine.get(field).is_some(),
                 "engine missing {field}: {engine}"
@@ -1643,6 +1643,7 @@ async fn engines_have_fields(world: &mut Contract) {
         }
     }
     assert_eq!(engines[0]["id"], "trino-local");
+    assert_eq!(engines[0]["routing_group"], "adhoc");
 }
 
 #[then(expr = "each catalog reports id, kind and health")]

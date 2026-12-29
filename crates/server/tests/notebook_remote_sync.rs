@@ -335,6 +335,62 @@ async fn unavailable_remote_keeps_the_local_commit_pending() {
 }
 
 #[tokio::test]
+async fn sync_never_pulls_a_clean_remote_advance() {
+    let f = fixture().await;
+    let alice = sid(&f.sessions, "alice").await;
+    let path = "/api/teams/alpha/notebooks/sales";
+    let save = call(
+        &f.app,
+        "PUT",
+        path,
+        &alice,
+        json!({"id":"sales", "title":"Sales", "cells":[{"id":"c1", "sql":"SELECT 1"}]}),
+        &[("if-none-match", "*")],
+    )
+    .await;
+    assert_eq!(save.status(), StatusCode::OK);
+    let sync = format!("{path}/sync");
+    assert_eq!(
+        call(&f.app, "POST", &sync, &alice, json!({}), &[])
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let checkout = one_checkout(&f.root);
+    let branch = git_ok(&checkout, &["symbolic-ref", "--short", "HEAD"]);
+    let local = git_ok(&checkout, &["rev-parse", "HEAD"]);
+    let content = std::fs::read_to_string(checkout.join("sales.aster")).unwrap();
+    assert!(content.contains("SELECT 1"));
+    let seed = f.root.join("seed");
+    git_ok(&seed, &["fetch", "origin", &branch]);
+    git_ok(&seed, &["checkout", "-q", "--detach", "FETCH_HEAD"]);
+    std::fs::write(
+        seed.join("sales.aster"),
+        content.replace("SELECT 1", "SELECT 2"),
+    )
+    .unwrap();
+    git_ok(&seed, &["commit", "-qam", "another editor"]);
+    git_ok(
+        &seed,
+        &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")],
+    );
+    let remote = git_ok(&seed, &["rev-parse", "HEAD"]);
+    assert_ne!(local, remote);
+    assert_eq!(git_ok(&checkout, &["status", "--porcelain"]), "");
+    let response = call(&f.app, "POST", &sync, &alice, json!({}), &[]).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(git_ok(&checkout, &["rev-parse", "HEAD"]), local);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("sales.aster")).unwrap(),
+        content
+    );
+    assert_eq!(
+        git_ok(&f.remote, &["rev-parse", &format!("refs/heads/{branch}")]),
+        remote
+    );
+}
+
+#[tokio::test]
 async fn divergent_remote_ref_is_not_forced_over() {
     let f = fixture().await;
     let alice = sid(&f.sessions, "alice").await;

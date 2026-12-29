@@ -1662,6 +1662,14 @@ mod tests {
             std::fs::read(destination.join("draft.aster")).unwrap(),
             b"SELECT 1"
         );
+        let version: i64 =
+            sqlx::query_scalar("SELECT version FROM durable_workspace_checkouts WHERE id=$1")
+                .bind(&checkout)
+                .fetch_one(&service.store.pool)
+                .await
+                .unwrap();
+        assert_eq!(version, 1);
+        println!("FIXTURE_PASS workspace_failed_checkpoint");
         recovery.fail.store(false, Ordering::SeqCst);
         sqlx::query("ALTER TABLE durable_workspace_checkouts ADD CONSTRAINT fixture_version CHECK (version < 2)")
             .execute(&service.store.pool).await.unwrap();
@@ -1788,7 +1796,12 @@ mod checkout_tests {
             assert!([("acme/analytics", 101), ("acme/reports", 102)]
                 .contains(&(repository, repository_id)));
             Ok(WorkspaceGitCredential {
-                remote_url: std::env::var("ASTER_TEST_HTTPS_URL").unwrap(),
+                remote_url: std::env::var(if repository_id == 102 {
+                    "ASTER_TEST_REPORTS_URL"
+                } else {
+                    "ASTER_TEST_HTTPS_URL"
+                })
+                .unwrap(),
                 token: std::env::var("ASTER_TEST_HTTPS_TOKEN").unwrap(),
                 ca_bundle: Some(std::env::var("ASTER_TEST_HTTPS_CA").unwrap().into()),
             })
@@ -1836,6 +1849,169 @@ mod checkout_tests {
             }
             Ok(url)
         }
+    }
+
+    async fn verify_private_checkout(
+        service: &Arc<Workspaces>,
+        owner: &Principal,
+        writer: &WriterContext,
+        saved: &CheckoutView,
+    ) {
+        let bob = Principal {
+            subject: "workspace-clone-bob".into(),
+            user_uuid: Some("dddddddd-dddd-4ddd-8ddd-dddddddddddd".into()),
+            ..owner.clone()
+        };
+        let own = service.create(&bob, "Bob").await.unwrap();
+        let own_writer = WriterContext {
+            workspace: own.id,
+            token: own.writer_token.unwrap(),
+            epoch: own.epoch,
+        };
+        let other = service
+            .clone_repository(&bob, &own_writer, &saved.team, 101, "analysis")
+            .await
+            .unwrap();
+        assert_ne!(other.branch, saved.branch);
+        let checkpoint = || {
+            sqlx::query_as::<_, (i64, String, String)>(
+                "SELECT version,snapshot_key,snapshot_hash FROM durable_workspace_checkouts WHERE id=$1"
+            ).bind(&saved.id).fetch_one(&service.store.pool)
+        };
+        let before = checkpoint().await.unwrap();
+        assert!(matches!(
+            service.checkout(&bob, &writer.workspace, &saved.id).await,
+            Err(CoreError::Unauthorized(_))
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("foreign");
+        assert!(matches!(
+            service
+                .restore_checkout(&bob, &writer.workspace, &saved.id, path.clone())
+                .await,
+            Err(CoreError::Unauthorized(_))
+        ));
+        assert!(!path.exists());
+        assert!(matches!(
+            service
+                .push_checkout(&bob, writer, &saved.id, saved.version)
+                .await,
+            Err(CoreError::Unauthorized(_))
+        ));
+        assert_eq!(checkpoint().await.unwrap(), before);
+        let retained = service
+            .draft(owner, &writer.workspace, &saved.id, "workspace-sales")
+            .await
+            .unwrap();
+        assert_eq!(retained.head, saved.head);
+        assert_eq!(retained.notebook.title, "Uncommitted analysis");
+        let remote = std::process::Command::new("git")
+            .args(["branch", "--list", &saved.branch])
+            .current_dir(std::env::var("ASTER_TEST_HTTPS_BARE").unwrap())
+            .output()
+            .unwrap();
+        assert!(remote.status.success() && remote.stdout.is_empty());
+        println!("FIXTURE_PASS workspace_owner_boundary");
+    }
+
+    async fn verify_second_repository(
+        service: &Arc<Workspaces>,
+        owner: &Principal,
+        writer: &WriterContext,
+        first: &CheckoutView,
+        second: &CheckoutView,
+    ) {
+        let id = "workspace-sales";
+        let mut report = service
+            .draft(owner, &writer.workspace, &first.id, id)
+            .await
+            .unwrap()
+            .notebook;
+        report.title = "Report".into();
+        let saved = service
+            .edit_checkout(
+                owner,
+                writer,
+                &second.id,
+                second.version,
+                CheckoutEdit::SaveDraft {
+                    notebook: report,
+                    expected: None,
+                },
+            )
+            .await
+            .unwrap();
+        let local = service
+            .edit_checkout(
+                owner,
+                writer,
+                &second.id,
+                saved.version,
+                CheckoutEdit::Commit {
+                    notebooks: vec![id.into()],
+                    message: "Local report".into(),
+                },
+            )
+            .await
+            .unwrap();
+        for (checkout, repo, title) in [
+            (first, "acme/analytics", "Uncommitted analysis"),
+            (&local, "acme/reports", "Report"),
+        ] {
+            let view = service
+                .checkout(owner, &writer.workspace, &checkout.id)
+                .await
+                .unwrap();
+            assert_eq!(view.repository, repo);
+            let draft = service
+                .draft(owner, &writer.workspace, &checkout.id, id)
+                .await
+                .unwrap();
+            assert_eq!(draft.branch, checkout.branch);
+            assert_eq!(draft.notebook.title, title);
+        }
+        println!("FIXTURE_PASS workspace_two_repositories");
+
+        // Lose the temporary checkout after checkpointing a draft and an untracked file.
+        let version = {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("reports");
+            service
+                .restore_checkout(owner, &writer.workspace, &second.id, path.clone())
+                .await
+                .unwrap();
+            let file = path.join("workspace-sales.aster");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(file, text.replace("Report", "Uncommitted report")).unwrap();
+            std::fs::write(path.join("notes.txt"), "Untracked notes").unwrap();
+            service
+                .checkpoint(owner, writer, &second.id, path, local.version)
+                .await
+                .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("restored");
+        service
+            .restore_checkout(owner, &writer.workspace, &second.id, path.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path.join("notes.txt")).unwrap(),
+            "Untracked notes"
+        );
+        let draft = service
+            .draft(owner, &writer.workspace, &second.id, id)
+            .await
+            .unwrap();
+        assert_eq!(draft.branch, second.branch);
+        assert_eq!(draft.head, local.head);
+        assert_ne!(draft.head, second.head);
+        assert_eq!(draft.notebook.title, "Uncommitted report");
+        assert!(
+            matches!(service.open_pull_request(owner, writer, &second.id, version, "Report").await,
+            Err(CoreError::Conflict(reason)) if reason.contains("push the current commit"))
+        );
+        println!("FIXTURE_PASS workspace_unpublished_recovery");
     }
 
     #[tokio::test]
@@ -1906,6 +2082,8 @@ mod checkout_tests {
             .await
             .unwrap();
         assert_ne!(first.id, second.id);
+        assert!(first.branch.ends_with("/analysis"));
+        assert!(second.branch.ends_with("/reports"));
         assert_ne!(first.branch, second.branch);
         assert_eq!(
             first.head,
@@ -1982,6 +2160,8 @@ mod checkout_tests {
             .draft(&principal, &writer.workspace, &second.id, "workspace-sales")
             .await
             .is_err());
+        verify_private_checkout(&service, &principal, &writer, &saved).await;
+        verify_second_repository(&service, &principal, &writer, &saved, &second).await;
         let state = service.state(&principal, &writer.workspace).await.unwrap();
         assert_eq!(state.checkouts.len(), 2);
         assert!(state.recovery_bytes > 0);

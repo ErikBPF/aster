@@ -63,11 +63,12 @@ Both Cucumber runners search recursively from their crate root, including legacy
 [`crates/server/tests/contracts.rs`](../crates/server/tests/contracts.rs)
 selects `@contract` features without `@unautomated` or `@native`. Both Cucumber runners fail skipped steps. Core Cucumber scenarios
 run through [`crates/core/tests/features.rs`](../crates/core/tests/features.rs).
-`features/docker-image.feature` is bound by `tests/docker-image.sh`;
-`features/repo-setup.feature` is bound by `tests/repo-setup.sh`;
-`features/local-stack-context.feature` is bound by `tests/local-stack-context.py`;
-`features/getting-started.feature` is bound by `tests/getting-started.py`;
-`features/live-backends.feature` is bound by its separate live shell script.
+Run `just bdd-tooling` for [image wiring](../docker/docker-image.feature),
+[repository setup](../repo-setup.feature), [context selection](../local-stack-context.feature)
+and [getting started](../getting-started.feature). These checks use stubbed
+clients for cluster actions. [Compose startup](../compose-startup.feature)
+runs separately in `just bdd-fixtures` with disposable storage and loopback ports.
+`tests/e2e/live-backends.feature` is bound by its separate live shell script.
 An `@unautomated` scenario can have equivalent unit/integration coverage, but
 its Gherkin steps have not run. The
 [generated feature index](behavior-index.md)

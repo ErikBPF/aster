@@ -1,5 +1,9 @@
 # ODCS-first AI and catalog: IP
 
+[Revision 25](odcs-ai-catalog.md#catalog-authority-and-starrocks-validation-r25)
+changes the access model and requires StarRocks validation first. Earlier
+contract and schema-owner rules below describe the previous baseline.
+
 ## Delivery r24: real benchmark notebooks, 2026-10-09
 
 **Delivered:** all r24 slices and scoped live gates completed; current outcome,

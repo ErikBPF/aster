@@ -81,6 +81,7 @@ def check(page):
     dialog.get_by_role('button',name='Apply replacements',exact=True).click()
     expect(dialog.locator('.search-preview')).to_have_text('Source changed; preview again.')
     dialog.get_by_role('button',name='Close',exact=True).click()
+    print('PASS preview_before_replace')
     # Run-all and selected runs share admission; stop never claims in-flight cancellation.
     pending=[]
     page.route('**/api/query',lambda route:pending.append(route))
@@ -112,15 +113,17 @@ def check(page):
     out.get_by_role('button',name='Expand output').click()
     with page.expect_download() as download:
         out.get_by_role('button',name='Download displayed rows as CSV').click()
+    assert 'truncated' in download.value.suggested_filename
     data=open(download.value.path()).read()
     assert '"a,""b\nc"' in data and "'=SUM(1)" in data,data
     out.get_by_role('button',name='Clear displayed output').click()
     expect(out.locator('table')).to_have_count(0)
+    print('PASS export_displayed_rows')
     # History preview uses a full document and one fixed CAS revision on conflict.
     page.evaluate("dirty=false; saving=false; contentRevision='" + 'a'*40 + "'")
     page.route('**/aster.v1.Aster/ListNotebookRevisions',lambda route:route.fulfill(json={'revisions':['b'*40]}))
     import json
-    historical={'id':'sales','title':'Old title','engine':None,'context':None,'cells':[{'id':'old','sql':'SELECT 8','engine':None,'metadata':{'old':True}}]}
+    historical={'id':'sales','title':'Old title','engine':None,'context':{'catalog_context':'historical_catalog'},'cells':[{'id':'old','sql':'SELECT 8','engine':None,'metadata':{'old':True}}]}
     page.route('**/aster.v1.Aster/GetNotebookRevision',lambda route:route.fulfill(json={'notebookJson':json.dumps(historical)}))
     writes=[]
     def conflict(route):
@@ -129,13 +132,15 @@ def check(page):
     page.route('**/aster.v1.Aster/RestoreNotebookRevision',conflict)
     command('Revision history')
     history=page.get_by_role('dialog',name='Notebook revision history')
-    expect(history.locator('.revision-preview')).to_contain_text('Old title')
+    for text in ['Old title', 'historical_catalog', '"old": true']:
+        expect(history.locator('.revision-preview')).to_contain_text(text)
     history.get_by_role('button',name='Restore as new revision',exact=True).click()
     expect(history.get_by_role('status')).to_contain_text('Restore conflict')
     expect(history.get_by_role('button',name='Restore as new revision',exact=True)).to_be_disabled()
     assert len(writes)==1 and writes[0][1]['expectedContentRevision']=='a'*40
     assert writes[0][1]['revision']=='b'*40
     assert page.evaluate('contentRevision')=='a'*40
+    print('PASS restore_conflict')
     history.get_by_role('button',name='Close',exact=True).click()
     page.unroute('**/aster.v1.Aster/RestoreNotebookRevision')
     page.set_viewport_size({'width':390,'height':760})

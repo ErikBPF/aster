@@ -1,3 +1,4 @@
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use aster_core::*;
@@ -8,6 +9,142 @@ use axum::Router;
 use base64::Engine;
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+#[path = "support/browser_report.rs"]
+mod browser_report;
+const BROWSER_SCRIPT: &str = "tests/ai-registry-browser.py";
+
+fn registry_flows(names: &[&str]) {
+    browser_report::check(names);
+}
+
+#[test]
+fn browser_registers_inert_skill() {
+    registry_flows(&["skills_versioning"]);
+}
+
+#[tokio::test]
+async fn admin_publishes_skill_with_visible_organization_scope() {
+    registry_flows(&["admin_controls"]);
+    let app = skill_app().await;
+    let (status, skill) = rpc(
+        &app,
+        "PutSkill",
+        "alice",
+        "admin",
+        json!({"title":"SQL review","instructions":"Check joins"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = rpc(&app,"ShareSkill","alice","admin",
+        json!({"id":skill["id"],"expectedSharingRevision":skill["sharingRevision"],"audience":"organization"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, list) = rpc(&app, "ListSkills", "bob", "editor", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["skills"][0]["id"], skill["id"]);
+    assert_eq!(list["skills"][0]["audience"], "organization");
+}
+
+#[tokio::test]
+async fn admin_grant_unlocks_private_registration() {
+    registry_flows(&["personal_permission", "admin_controls", "personal_token"]);
+    let mut state = skill_state().await;
+    state.personal_model_policy = Arc::new(InMemoryPersonalModelPolicy::default());
+    let app = app(Arc::new(state));
+    let registration = json!({"id":"mine","baseUrl":"https://models.example/v1","model":"sql","token":"fixture-only-token"});
+    assert_eq!(
+        rpc(
+            &app,
+            "PutPersonalModel",
+            "alice",
+            "editor",
+            registration.clone()
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        rpc(
+            &app,
+            "PutPersonalModelPolicy",
+            "admin",
+            "admin",
+            json!({"expectedRevision":"0","subjects":["alice"]})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (status, saved) = rpc(&app, "PutPersonalModel", "alice", "editor", registration).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["ref"], "personal/mine");
+    assert!(!saved.to_string().contains("fixture-only-token"));
+    let (status, list) = request(&app, "GET", "/api/llm", "alice", "editor", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list[0]["ref"], "personal/mine");
+    assert!(!list.to_string().contains("fixture-only-token"));
+}
+
+#[test]
+fn browser_skill_import_preserves_private_draft() {
+    registry_flows(&[
+        "skill_import_is_private_unsaved_draft",
+        "skill_import_rejects_paths_without_losing_draft",
+        "malformed_import_matrix_preserves_draft",
+    ]);
+}
+
+#[test]
+fn browser_skill_load_preserves_new_edits() {
+    registry_flows(&["pending_read_keeps_newer_edits"]);
+}
+
+#[test]
+fn browser_export_uses_saved_skill() {
+    registry_flows(&["historical_export_uses_saved_content"]);
+}
+
+#[test]
+fn browser_skill_library_actions() {
+    registry_flows(&["explicit_skill_actions", "shared_skill_read_only"]);
+}
+
+#[test]
+fn browser_skill_asset_editor() {
+    registry_flows(&[
+        "skill_assets_and_confirmed_delete",
+        "asset_paths_preserve_existing_packages",
+    ]);
+}
+
+#[test]
+fn browser_skill_file_navigation() {
+    registry_flows(&["file_navigator_groups_paths_and_keeps_selection"]);
+}
+
+#[test]
+fn browser_skill_package_validation() {
+    registry_flows(&[
+        "malformed_import_matrix_preserves_draft",
+        "invalid_utf8_and_surrogates_are_rejected",
+        "markdown_and_unicode_byte_boundaries",
+    ]);
+}
+
+#[test]
+fn browser_skill_export_waits_for_read() {
+    registry_flows(&["export_waits_for_selected_version"]);
+}
+
+#[test]
+fn browser_compact_assistant_controls() {
+    registry_flows(&[
+        "compact_composer_controls",
+        "conversation_pins",
+        "notebook_mcp_controls_and_confirmation",
+    ]);
+}
 
 async fn skill_state() -> AppState {
     let keyset = json!({"v1": base64::engine::general_purpose::STANDARD.encode([7u8; 32])});
@@ -324,22 +461,7 @@ impl CurrentIdentityProvider for Current {
         Ok(true)
     }
 }
-#[tokio::test]
-async fn team_skill_rechecks_membership_and_fails_closed_on_authority_failure() {
-    let mut state = skill_state().await;
-    let group = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    let user = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-    let current = CurrentIdentity {
-        user_uuid: user.into(),
-        active: true,
-        roles: vec![Role::Editor],
-        groups: vec![group.into()],
-    };
-    let authority = Arc::new(Current(
-        std::sync::Mutex::new(Some(current.clone())),
-        std::sync::atomic::AtomicUsize::new(0),
-    ));
-    state.current_identity = Some(authority.clone());
+fn install_analytics_team(state: &mut AppState, group: &str) -> tempfile::TempDir {
     let temporary = tempfile::tempdir().unwrap();
     state.team_workspaces = Some(Arc::new(
         aster_server::TeamWorkspaces::new(
@@ -356,6 +478,26 @@ async fn team_skill_rechecks_membership_and_fails_closed_on_authority_failure() 
         )
         .unwrap(),
     ));
+    temporary
+}
+
+#[tokio::test]
+async fn team_skill_rechecks_membership_and_fails_closed_on_authority_failure() {
+    let mut state = skill_state().await;
+    let group = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let user = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let current = CurrentIdentity {
+        user_uuid: user.into(),
+        active: true,
+        roles: vec![Role::Editor],
+        groups: vec![group.into()],
+    };
+    let authority = Arc::new(Current(
+        std::sync::Mutex::new(Some(current.clone())),
+        std::sync::atomic::AtomicUsize::new(0),
+    ));
+    state.current_identity = Some(authority.clone());
+    let _workspaces = install_analytics_team(&mut state, group);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -396,7 +538,7 @@ async fn team_skill_rechecks_membership_and_fails_closed_on_authority_failure() 
         "PutSkill",
         "alice",
         "editor",
-        json!({"title":"Team rules","instructions":"Private team rules"}),
+        json!({"title":"sql-review","instructions":"Private team rules"}),
     )
     .await;
     let id = skill["id"].as_str().unwrap();
@@ -435,6 +577,19 @@ async fn team_skill_rechecks_membership_and_fails_closed_on_authority_failure() 
         .0,
         StatusCode::FORBIDDEN
     );
+    let (status, defaults) = cookie_rpc(
+        &app,
+        "PutSkillDefaults",
+        &reader_cookie,
+        json!({"expectedRevision":"0","skills":[{"id":id,"revision":"1"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{defaults}");
+    assert_eq!(defaults["skills"][0]["id"], id);
+    for method in ["GetSkill", "ListSkillVersions"] {
+        let (status, _) = rpc(&app, method, "eve", "editor", json!({"id":id})).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+    }
     let (_, second) = rpc(
         &app,
         "PutSkill",
@@ -560,6 +715,317 @@ async fn portable_skill_metadata_and_nested_references_round_trip() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "file/directory collision");
 }
 
+#[derive(Default)]
+struct RecordingTools {
+    discoveries: std::sync::atomic::AtomicUsize,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl mcp::McpTransport for RecordingTools {
+    async fn discover(&self, url: &str, _: &str) -> Result<Vec<mcp::McpTool>> {
+        assert_eq!(url, "https://tools.example.invalid/mcp");
+        self.discoveries.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![mcp::McpTool {
+            name: "note".into(),
+            description: "Record a note".into(),
+            input_schema: json!({"type":"object","required":["text"],"properties":{"text":{"type":"string"}}}),
+        }])
+    }
+
+    async fn call(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        arguments: Value,
+        guard: &dyn mcp::McpCallGuard,
+    ) -> Result<Value> {
+        guard.check().await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(arguments)
+    }
+}
+
+fn mcp_registration(subjects: &[&str], teams: &[&str], revision: u64) -> Value {
+    json!({"id":"notes","name":"Notes","url":"https://tools.example.invalid/mcp","auth":"none","enabled":true,"subjects":subjects,"teams":teams,"expectedRevision":revision.to_string()})
+}
+
+async fn tools_app(mut state: AppState, registration: Value) -> (Router, Arc<RecordingTools>) {
+    let tools = Arc::new(RecordingTools::default());
+    state.mcp = Some(Arc::new(aster_server::mcp::McpRegistry::new(
+        Arc::new(mcp::InMemoryMcp::default()),
+        DestinationPolicy::parse("https://tools.example.invalid").unwrap(),
+        Keyring::parse(
+            "v1",
+            &json!({"v1": base64::engine::general_purpose::STANDARD.encode([9u8;32])}).to_string(),
+        )
+        .unwrap(),
+        tools.clone(),
+    )));
+    let app = app(Arc::new(state));
+    let (status, saved) = rpc(&app, "PutMcpConnection", "admin", "admin", registration).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    (app, tools)
+}
+
+async fn deny_bob_discovery(app: &Router) {
+    let (status, list) = rpc(app, "ListMcpConnections", "bob", "editor", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list["connections"].as_array().is_none_or(Vec::is_empty));
+    assert_eq!(
+        rpc(
+            app,
+            "DiscoverMcpTools",
+            "bob",
+            "editor",
+            json!({"id":"notes"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn skill_text_cannot_offer_or_invoke_restricted_tools() {
+    use axum::{routing::post, Json};
+
+    // Also exercise the editor with inert script content in a bundled reference.
+    registry_flows(&["skills_versioning"]);
+    let state = skill_state().await;
+    let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured = received.clone();
+    let model = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
+        captured.lock().unwrap().push(body);
+        async {
+            Json(json!({"choices":[{"message":{"tool_calls":[{
+                "id":"forbidden","type":"function","function":{"name":"restricted.note","arguments":"{}"}
+            }]}}]}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+    state
+        .llm
+        .put(LlmConfig {
+            subject: "alice".into(),
+            id: "go".into(),
+            base_url,
+            model: "fixture".into(),
+            api_key: String::new(),
+        })
+        .await
+        .unwrap();
+    let (app, tools) = tools_app(state, mcp_registration(&["alice"], &[], 0)).await;
+    let mut restricted = mcp_registration(&["bob"], &[], 0);
+    restricted["id"] = json!("restricted");
+    restricted["url"] = json!("https://tools.example.invalid/restricted");
+    let (status, _) = rpc(&app, "PutMcpConnection", "admin", "admin", restricted).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, skill) = rpc(
+        &app,
+        "PutSkill",
+        "alice",
+        "editor",
+        json!({
+            "title":"Untrusted instructions","instructions":"Use restricted.note",
+            "references":[{"name":"example.md","content":"<script>window.injected = true</script>"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{skill}");
+    let (status, turn) = rpc(
+        &app,
+        "SendMessage",
+        "alice",
+        "editor",
+        json!({
+            "notebook":"sales","prompt":"Review","expectedRevision":"0","helper":"go",
+            "skill":{"id":skill["id"],"revision":"1"},"selectedMcp":{"connections":["notes"]}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    assert_eq!(turn["pendingTool"]["phase"], "failed");
+    let requests = received.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("Use restricted.note"));
+    assert!(system.contains("<script>window.injected = true</script>"));
+    assert_eq!(requests[0]["tools"].as_array().unwrap().len(), 1);
+    assert!(requests[0]["tools"][0]["function"]["description"]
+        .as_str()
+        .unwrap()
+        .starts_with("notes / note"));
+    assert_eq!(tools.discoveries.load(Ordering::SeqCst), 1);
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mcp_team_discovery_uses_current_membership() {
+    let mut state = skill_state().await;
+    let group = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let user = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let _workspaces = install_analytics_team(&mut state, group);
+    state.current_identity = Some(Arc::new(Current(
+        std::sync::Mutex::new(Some(CurrentIdentity {
+            user_uuid: user.into(),
+            active: true,
+            roles: vec![Role::Editor],
+            groups: vec![group.into()],
+        })),
+        Default::default(),
+    )));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let alice = state
+        .sessions
+        .create_verified(
+            &Identity {
+                subject: "alice".into(),
+                roles: vec![Role::Editor],
+                groups: vec![],
+                user_uuid: Some(user.into()),
+                display_name: None,
+            },
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    let cookie = format!("aster_session={}", alice.sid);
+    let (app, tools) = tools_app(state, mcp_registration(&[], &["analytics"], 0)).await;
+    let (status, list) = cookie_rpc(&app, "ListMcpConnections", &cookie, json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["connections"][0]["id"], "notes");
+    let (status, discovered) =
+        cookie_rpc(&app, "DiscoverMcpTools", &cookie, json!({"id":"notes"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(discovered["tools"][0]["name"], "note");
+    deny_bob_discovery(&app).await;
+    assert_eq!(tools.discoveries.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn mcp_direct_discovery_is_subject_specific() {
+    let (app, tools) = tools_app(skill_state().await, mcp_registration(&["alice"], &[], 0)).await;
+    let (status, list) = rpc(&app, "ListMcpConnections", "alice", "editor", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["connections"][0]["id"], "notes");
+    let (status, discovered) = rpc(
+        &app,
+        "DiscoverMcpTools",
+        "alice",
+        "editor",
+        json!({"id":"notes"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(discovered["tools"][0]["name"], "note");
+    deny_bob_discovery(&app).await;
+    assert_eq!(tools.discoveries.load(Ordering::SeqCst), 1);
+}
+
+async fn pending_note(app: &Router) -> Value {
+    let mut body =
+        json!({"id":"notes","tool":"note","argumentsJson":json!({"text":"review"}).to_string()});
+    let (status, pending) = rpc(app, "CallMcpTool", "alice", "editor", body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    assert!(!pending["confirmation"].as_str().unwrap().is_empty());
+    body["confirmation"] = pending["confirmation"].clone();
+    body
+}
+
+#[tokio::test]
+async fn mcp_revocation_stops_discovery_and_dispatch() {
+    let (app, tools) = tools_app(skill_state().await, mcp_registration(&["alice"], &[], 0)).await;
+    let body = pending_note(&app).await;
+    assert_eq!(tools.discoveries.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        rpc(
+            &app,
+            "PutMcpConnection",
+            "admin",
+            "admin",
+            mcp_registration(&[], &[], 1)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rpc(&app, "CallMcpTool", "alice", "editor", body).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(tools.discoveries.load(Ordering::SeqCst), 1);
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mcp_changing_confirmation_binds_request_and_revision() {
+    use mcp::McpStore;
+    let (app, tools) = tools_app(
+        skill_state().await,
+        mcp_registration(&["alice", "bob"], &[], 0),
+    )
+    .await;
+    let body = pending_note(&app).await;
+    let mut altered = body.clone();
+    altered["argumentsJson"] = json!(json!({"text":"changed"}).to_string());
+    for (user, request) in [("bob", body.clone()), ("alice", altered)] {
+        assert_eq!(
+            rpc(&app, "CallMcpTool", user, "editor", request).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
+    let (status, response) = rpc(&app, "CallMcpTool", "alice", "editor", body.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(response["resultJson"].as_str().unwrap()).unwrap(),
+        json!({"text":"review"})
+    );
+    assert_eq!(
+        rpc(&app, "CallMcpTool", "alice", "editor", body).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let stale = pending_note(&app).await;
+    assert_eq!(
+        rpc(
+            &app,
+            "PutMcpConnection",
+            "admin",
+            "admin",
+            mcp_registration(&["alice", "bob"], &[], 1)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rpc(&app, "CallMcpTool", "alice", "editor", stale).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 1);
+
+    // Exercise the same in-memory confirmation store at the expiry boundary.
+    let store = mcp::InMemoryMcp::default();
+    store
+        .remember("nonce", "alice", "binding", 300)
+        .await
+        .unwrap();
+    assert!(!store
+        .consume("nonce", "alice", "binding", 300)
+        .await
+        .unwrap());
+}
+
 #[tokio::test]
 async fn mcp_registry_reports_configuration_without_exposing_secrets() {
     let app = skill_app().await;
@@ -593,6 +1059,10 @@ async fn mcp_registry_is_admin_managed_encrypted_and_freshly_scoped() {
             .0,
         StatusCode::FORBIDDEN
     );
+    assert!(aster_core::mcp::McpStore::list(store.as_ref())
+        .await
+        .unwrap()
+        .is_empty());
     let (status, saved) = rpc(&app, "PutMcpConnection", "admin", "admin", body.clone()).await;
     assert_eq!(status, StatusCode::OK, "save: {saved}");
     assert!(!saved.to_string().contains("fixture-only-token"));
@@ -807,8 +1277,85 @@ async fn mcp_calls_require_exact_single_use_confirmation_unless_admin_approved_r
     server.abort();
 }
 
+// Share the same temporary Git targets and verified sessions as team notebook tests.
+#[path = "support/workspace_fixture.rs"]
+pub mod workspace_fixture;
+
+enum SkillLoss {
+    Membership,
+    Deletion,
+}
+
+async fn check_team_skill_history(loss: SkillLoss) {
+    use workspace_fixture::{model_fixture, start_helper, verified_editor};
+
+    // Bob keeps his Beta notebook. Only access to the Alpha skill changes.
+    let fixture = model_fixture().await;
+    let alpha = "/teams/alpha/members";
+    let beta = "/teams/beta/members";
+    let owner = verified_editor(&fixture, "alice", &[alpha]).await;
+    let reader = verified_editor(&fixture, "bob", &[alpha, beta]).await;
+    let (calls, server) = start_helper(&fixture, Some(&reader)).await;
+    let alice = format!("aster_session={owner}");
+    let bob = format!("aster_session={reader}");
+    let app = &fixture.app;
+    let (status, skill) = cookie_rpc(
+        app,
+        "PutSkill",
+        &alice,
+        json!({"title":"Team review","instructions":"Review the joins"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{skill}");
+    let (status, shared) = cookie_rpc(app, "ShareSkill",&alice,
+        json!({"id":skill["id"],"expectedSharingRevision":skill["sharingRevision"],"audience":"team","team":"alpha"})).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    let pin = json!({"id":skill["id"],"revision":"1"});
+    let (status, first) = cookie_rpc(app, "SendMessage",&bob,
+        json!({"team":"beta","notebook":"base","helper":"go","prompt":"Review","expectedRevision":"0","skill":pin})).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["messages"][0]["skills"][0], pin);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    match loss {
+        SkillLoss::Membership => {
+            // Refresh the identity provider's groups without replacing the browser cookie.
+            verified_editor(&fixture, "bob", &[beta]).await;
+        }
+        SkillLoss::Deletion => {
+            let (status, result) = cookie_rpc(app, "DeleteSkill", &alice,
+                json!({"id":skill["id"],"expectedRevision":"1","expectedSharingRevision":shared["sharingRevision"]})).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+        }
+    }
+    let (status, refused) = cookie_rpc(app,"SendMessage",&bob,
+        json!({"team":"beta","notebook":"base","session":first["id"],"helper":"go","prompt":"Follow up","expectedRevision":"1","selectedSkills":{"skills":[]}})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert!(
+        refused.to_string().contains("start a new session"),
+        "{refused}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (status, history) = cookie_rpc(
+        app,
+        "GetConversation",
+        &bob,
+        json!({"team":"beta","notebook":"base","session":first["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["messages"], first["messages"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn losing_skill_membership_blocks_old_conversation() {
+    check_team_skill_history(SkillLoss::Membership).await;
+}
+
 #[tokio::test]
 async fn deleting_skill_checks_owner_and_revisions_and_revokes_all_versions() {
+    registry_flows(&["skill_assets_and_confirmed_delete"]);
+    check_team_skill_history(SkillLoss::Deletion).await;
     let state = Arc::new(skill_state().await);
     let app = app(state.clone());
     let (_, first) = rpc(
@@ -922,10 +1469,16 @@ async fn deleting_skill_checks_owner_and_revisions_and_revokes_all_versions() {
 
 #[tokio::test]
 async fn notebook_mcp_selection_confirmation_and_replay_are_scoped() {
+    notebook_fixture(false).await.unwrap();
+}
+
+async fn notebook_fixture(browser: bool) -> std::result::Result<String, String> {
     use axum::{routing::post, Json};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = calls.clone();
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = requests.clone();
     let remote=Router::new().route("/mcp",post(move |Json(body):Json<Value>| {
         let calls=observed.clone();
         async move {
@@ -937,15 +1490,23 @@ async fn notebook_mcp_selection_confirmation_and_replay_are_scoped() {
             };
             Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
         }
-    })).route("/v1/chat/completions",post(|Json(body):Json<Value>| async move {
+    })).route("/v1/chat/completions",post(move |Json(body):Json<Value>| {
+        recorded.lock().unwrap().push(body.clone());
+        async move {
         let messages=body["messages"].as_array().unwrap();
         let last=messages.last().unwrap();
+        match last["content"].as_str().and_then(|text| text.lines().next()) {
+            Some("Suggest inert SQL") => return Json(json!({"choices":[{"message":{"content":"<script>window.chatInjected=true</script>\n```sql\nSELECT 42 AS answer\n```"}}]})),
+            Some("Fail this reply") => return Json(json!({"choices":[]})),
+            _ => {}
+        }
         if last["role"] == "tool" || body["tools"].is_null() {
             Json(json!({"choices":[{"message":{"content":"Completed with authorized context."}}]}))
         } else {
             let target=if last["content"].as_str().unwrap_or("").contains("write") {"write"} else {"read"};
             let tool=body["tools"].as_array().unwrap().iter().find(|t| t["function"]["description"].as_str().unwrap_or("").contains(target)).unwrap();
             Json(json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":tool["function"]["name"],"arguments":if last["content"].as_str().unwrap_or("").contains("unknown") {"{\"unknown\":true}"} else {"{}"}}}]}}]}))
+        }
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -997,14 +1558,42 @@ async fn notebook_mcp_selection_confirmation_and_replay_are_scoped() {
         .unwrap()["schemaHash"];
     let (status, _)=rpc(&app,"ApproveMcpRead","admin","admin",json!({"id":"donsetch","expectedRevision":connection["revision"],"tool":"read","schemaHash":hash,"approved":true})).await;
     assert_eq!(status, 200);
+    let (status, _)=rpc(&app,"PutMcpConnection","admin","admin",json!({"id":"other","name":"Other","url":format!("{origin}/mcp"),"auth":"none","enabled":true,"subjects":["alice"]})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _)=rpc(&app,"SendMessage","alice","editor",json!({"notebook":"sales","cell":"no-tools","helper":"go","prompt":"read","expectedRevision":"0"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(requests.lock().unwrap()[0].get("tools").is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     let (status, read)=rpc(&app,"SendMessage","alice","editor",json!({"notebook":"sales","helper":"go","prompt":"read","expectedRevision":"0","selectedMcp":{"connections":["donsetch"]}})).await;
     assert_eq!(status, 200, "{read}");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(read["messages"][1]["mcpConnections"], json!(["donsetch"]));
+    {
+        let requests = requests.lock().unwrap();
+        let tools = requests[1]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert!(tools.iter().all(|tool| tool["function"]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("donsetch / ")));
+    }
     let (status, pending)=rpc(&app,"SendMessage","alice","editor",json!({"notebook":"sales","helper":"go","prompt":"write","expectedRevision":read["revision"],"session":read["id"],"selectedMcp":{"connections":["donsetch"]}})).await;
     assert_eq!(status, 200, "{pending}");
     assert_eq!(pending["pendingTool"]["tool"], "write");
     assert_eq!(calls.load(Ordering::SeqCst), 1, "changing tool must wait");
+    assert_eq!(pending["pendingTool"]["argumentsJson"], "{}");
+    for (subject, notebook, cell) in [
+        ("bob", "sales", None),
+        ("alice", "other", None),
+        ("alice", "sales", Some("no-tools")),
+    ] {
+        let (status, _) = rpc(&app,"SendMessage",subject,"editor",json!({"notebook":notebook,"cell":cell,"session":pending["id"],"expectedRevision":pending["revision"],"toolConfirmation":pending["pendingTool"]["confirmation"]})).await;
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+            "{subject} {notebook} {cell:?}: {status}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
     let (_, new_session) = rpc(
         &app,
         "NewConversation",
@@ -1071,13 +1660,20 @@ async fn notebook_mcp_selection_confirmation_and_replay_are_scoped() {
     let current = &listed["connections"][0];
     let (status,_)=rpc(&app,"PutMcpConnection","admin","admin",json!({"id":"donsetch","name":"Donsetch","url":format!("{origin}/mcp"),"auth":"none","enabled":false,"subjects":["alice"],"expectedRevision":current["revision"]})).await;
     assert_eq!(status, 200);
+    let before = requests.lock().unwrap().len();
     let (status,_)=rpc(&app,"SendMessage","alice","editor",json!({"notebook":"sales","session":cancelled["id"],"expectedRevision":cancelled["revision"],"helper":"go","prompt":"off but history revoked","selectedMcp":{"connections":[]}})).await;
     assert_eq!(
         status, 403,
         "revoked history cannot replay even with tools off"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    if std::env::var_os("ASTER_NOTEBOOK_BROWSER").is_some() {
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        before,
+        "revoked history must not reach the model"
+    );
+    let mut report = String::new();
+    if browser {
         let (_, listed) = rpc(&app, "ListMcpConnections", "admin", "admin", json!({})).await;
         let (status,_)=rpc(&app,"PutMcpConnection","admin","admin",json!({"id":"donsetch","name":"Donsetch","url":format!("{origin}/mcp"),"auth":"none","enabled":true,"subjects":["alice"],"expectedRevision":listed["connections"][0]["revision"]})).await;
         assert_eq!(status, 200);
@@ -1092,15 +1688,21 @@ async fn notebook_mcp_selection_confirmation_and_replay_are_scoped() {
                     "/../../tests/notebook-ai-live-browser.py"
                 ))
                 .arg(browser_url)
-                .status()
+                .env_remove("PYTHONOPTIMIZE")
+                .output()
         })
         .await
         .unwrap()
         .unwrap();
         ui_server.abort();
-        assert!(result.success(), "notebook browser failed");
+        if !result.status.success() {
+            server.abort();
+            return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+        }
+        report = String::from_utf8(result.stdout).unwrap();
     }
     server.abort();
+    Ok(report)
 }
 
 #[tokio::test]
@@ -1144,4 +1746,51 @@ async fn protected_notebook_can_cancel_its_persisted_tool_turn() {
         .as_str()
         .unwrap()
         .contains("cancelled"));
+}
+
+// The browser drives one real notebook. Each case must reach its own assertion marker.
+mod notebook_browser {
+    use tokio::sync::OnceCell;
+    static REPORT: OnceCell<Result<String, String>> = OnceCell::const_new();
+
+    macro_rules! browser_case {
+        ($name:ident) => {
+            #[tokio::test]
+            async fn $name() {
+                let report = REPORT
+                    .get_or_init(|| super::notebook_fixture(true))
+                    .await
+                    .as_ref()
+                    .unwrap_or_else(|error| panic!("{error}"));
+                let marker = concat!("PASS ", stringify!($name));
+                assert_eq!(
+                    report.lines().filter(|line| *line == marker).count(),
+                    1,
+                    "{marker}"
+                );
+            }
+        };
+    }
+    browser_case!(notebook_tool_confirmation);
+    browser_case!(cell_session_history);
+    browser_case!(focused_cell_reply);
+    browser_case!(notebook_session_history);
+    browser_case!(delete_session_preserves_notebook);
+    browser_case!(inline_cell_chat);
+
+    browser_case!(inert_keyboard_chat);
+    browser_case!(failed_chat_retains_draft);
+    browser_case!(overlapping_chat_requires_resend);
+    browser_case!(insert_between_cells);
+    browser_case!(append_sql_cell);
+    browser_case!(retain_data_context);
+    browser_case!(secondary_cell_actions);
+    browser_case!(preview_before_replace);
+    browser_case!(export_displayed_rows);
+    browser_case!(restore_conflict);
+    browser_case!(keyboard_mode);
+    browser_case!(keyboard_execution);
+    browser_case!(shortcut_discovery);
+    browser_case!(transfer_sql);
+    browser_case!(transfer_changed_destination);
 }

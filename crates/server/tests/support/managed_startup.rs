@@ -27,6 +27,15 @@ pub(super) struct Startup {
 
 impl Startup {
     fn new() -> Self {
+        let mut fixture = Self::local();
+        fixture.server.env(
+            "ASTER_ACCESS_POLICY_FILE",
+            fixture.dir.path().join("policy.json"),
+        );
+        fixture
+    }
+
+    fn local() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut server = Command::new(env!("CARGO_BIN_EXE_aster-server"));
         server
@@ -36,7 +45,6 @@ impl Startup {
             .env("ASTER_NOTEBOOK_DIR", dir.path().join("notebooks"))
             .env("ASTER_BIND", "127.0.0.1:0")
             .env("ASTER_METRICS_BIND", "")
-            .env("ASTER_ACCESS_POLICY_FILE", dir.path().join("policy.json"))
             .kill_on_drop(true);
         Self {
             dir,
@@ -75,12 +83,28 @@ fn missing_policy(world: &mut Contract) {
     world.startup = Some(f);
 }
 
+#[given(expr = "ASTER_ENGINES is {string}")]
+fn engine_config(world: &mut Contract, engines: String) {
+    let mut fixture = Startup::local();
+    fixture.server.env("ASTER_ENGINES", engines);
+    world.startup = Some(fixture);
+}
+
+#[then("startup fails naming the unknown engine kind")]
+fn unknown_engine(world: &mut Contract) {
+    assert!(
+        world.body.contains("unknown engine kind: duckdb"),
+        "{}",
+        world.body
+    );
+}
+
 #[when("Aster starts")]
 async fn start(world: &mut Contract) {
     let server = &mut world.startup.as_mut().unwrap().server;
     let output = tokio::time::timeout(Duration::from_secs(10), server.output())
         .await
-        .expect("Aster kept running without its required policy")
+        .expect("Aster kept running with invalid configuration")
         .unwrap();
     assert!(!output.status.success());
     world.body = String::from_utf8(output.stderr).unwrap();
@@ -131,18 +155,16 @@ fn disabled(world: &mut Contract) {
 
 #[when("Aster starts with healthy runtime stores")]
 async fn ready(world: &mut Contract) {
+    let (mut child, _) = launch(&mut world.startup.as_mut().unwrap().server).await;
+    child.kill().await.unwrap();
+}
+
+async fn launch(server: &mut Command) -> (tokio::process::Child, std::net::SocketAddr) {
     let addr = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();
-    let mut child = world
-        .startup
-        .as_mut()
-        .unwrap()
-        .server
-        .env("ASTER_BIND", addr.to_string())
-        .spawn()
-        .unwrap();
+    let mut child = server.env("ASTER_BIND", addr.to_string()).spawn().unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -156,7 +178,48 @@ async fn ready(world: &mut Contract) {
     })
     .await
     .expect("readiness timeout");
+    (child, addr)
+}
+
+async fn request_notebooks(world: &mut Contract, oidc: bool) {
+    let mut fixture = Startup::local();
+    if oidc {
+        fixture
+            .server
+            .env("ASTER_OIDC_ISSUER", "https://id.example.invalid/");
+    }
+    let (mut child, addr) = launch(&mut fixture.server).await;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .get(format!("http://{addr}/api/notebooks"))
+        .header("x-aster-subject", "alice")
+        .send()
+        .await
+        .unwrap();
+    world.status = Some(response.status());
+    world.json = Some(response.json().await.unwrap());
     child.kill().await.unwrap();
+}
+
+#[given("a local server without an issuer accepts the development header for Alice")]
+async fn development_header(world: &mut Contract) {
+    request_notebooks(world, false).await;
+    assert_eq!(world.status, Some(StatusCode::OK));
+    assert!(world.json.as_ref().unwrap().is_array());
+}
+
+#[when(r#"the same request to "/api/notebooks" sends "x-aster-subject: alice" with ASTER_OIDC_ISSUER set"#)]
+async fn configured_issuer(world: &mut Contract) {
+    request_notebooks(world, true).await;
+}
+
+#[then("the server requires sign-in")]
+fn sign_in_required(world: &mut Contract) {
+    assert_eq!(world.json.as_ref().unwrap()["error"], "sign in required");
 }
 
 #[then(r#"an Admin can inspect "r8""#)]

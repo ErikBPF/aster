@@ -82,7 +82,7 @@ version pinning as above. Q4–Q6 pending on this checkout/r3: team authority,
 revocation effect, organization boundary. These block dependent BDD/IP decisions;
 no answer is inferred from timeout or silence. No tuicr session exists yet.
 
-[Draft behavior contract](../../crates/server/features/ai-skills-models.feature)
+[Skill selection contract](../../crates/server/src/skill-selection.feature)
 records accepted examples only and is explicitly unautomated. Next: reconcile
 answers, independent reread, then delivery planning with migrations, policy
 negative cases and Apollo-only validation. No implementation or secret handoff

@@ -204,6 +204,9 @@ if __name__ == "__main__":
         values, revoked = check(group_grants, "A release preserves exact grants and secret references", tmp)
         check(managed_deployment, "A managed release uses current identity and delegated compute", tmp, values)
         check(pinned_policy, "Changed bytes cannot reuse the previous pin", values, revoked)
+    for script in ("chart-sim-mode", "protected-catalog-chart"):
+        report = sp.check_output(["bash", f"tests/{script}.sh"], text=True)
+        completed.extend(re.findall(r"^PASS (\w+) for (.+)$", report, re.M))
     index = Path("docs/behavior-index.md").read_text()
     names = re.findall(r"^- Tooling test `([^`]+)` for (.+)$", index, re.M)
     assert sorted(names) == sorted(completed)

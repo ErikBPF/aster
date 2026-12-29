@@ -343,6 +343,7 @@ async fn read_for_principal(
         }
         let mut coverage = Vec::new();
         let mut semantic = false;
+        let mut fields = std::collections::BTreeSet::new();
         for (binding, document) in &bindings {
             let declared = document
                 .document
@@ -350,13 +351,22 @@ async fn read_for_principal(
                 .pointer(&binding.object)
                 .ok_or_else(denied)?;
             semantic |= has_semantics(declared);
+            // Report contract names only. A nested annotation belongs under its
+            // top-level field and does not establish a physical column mapping.
+            for field in declared["properties"].as_array().into_iter().flatten() {
+                if has_semantics(field) {
+                    if let Some(name) = field["name"].as_str().filter(|s| !s.trim().is_empty()) {
+                        fields.insert(name);
+                    }
+                }
+            }
             coverage.push(json!({"path":document.selection.path,"sha256":document.selection.sha256,"object":binding.object}));
         }
         entries.push(json!({"catalog":catalog_id,"namespaceSegments":segments,"physicalName":descriptor.table.name,
             "descriptor":descriptor,
             "physical":{"status":"present"},
             "contract":{"status":if bindings.is_empty() {"not_admitted"} else {"admitted"},"artifacts":coverage},
-            "semantics":{"status":if bindings.is_empty() {"unknown"} else if semantic {"declared"} else {"not_declared"}},"queryAuthorization":"not_evaluated"}));
+            "semantics":{"status":if bindings.is_empty() {"unknown"} else if semantic {"declared"} else {"not_declared"}, "fields":fields},"queryAuthorization":"not_evaluated"}));
     }
     entries.sort_by(|a, b| a["physicalName"].as_str().cmp(&b["physicalName"].as_str()));
     Ok(

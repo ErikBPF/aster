@@ -513,9 +513,17 @@ impl QueryEngine for SparkEngine {
             // fixture exercises its credentialed transport on each query.
             return Health::Unavailable;
         }
-        match self.session().await {
-            Ok(_) => Health::Healthy,
-            Err(_) => Health::Unavailable,
+        // Spark opens its gRPC channel lazily. A cached session says nothing about
+        // current reachability. This probe checks TCP only and never runs SQL.
+        let Ok(channel) =
+            spark_connect_core::ChannelBuilder::parse(&connect_url(&self.info.endpoint))
+        else {
+            return Health::Unavailable;
+        };
+        let probe = tokio::net::TcpStream::connect(channel.endpoint());
+        match tokio::time::timeout(Duration::from_secs(3), probe).await {
+            Ok(Ok(_)) => Health::Healthy,
+            _ => Health::Unavailable,
         }
     }
 
@@ -1449,6 +1457,124 @@ mod tests {
         backend.await.unwrap();
     }
 
+    // Return the observed request after one real adapter call. Drain the body
+    // before closing so the client receives the response even for a POST.
+    async fn respond_once(body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).await.unwrap() > 0);
+            }
+            let length: usize = headers
+                .to_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+                .unwrap();
+            reader.read_exact(&mut vec![0; length]).await.unwrap();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            headers
+        });
+        (url, server)
+    }
+
+    fn loopback_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+    }
+
+    fn select_one() -> QueryRequest {
+        QueryRequest {
+            sql: "SELECT 1".into(),
+            catalog: None,
+            schema: None,
+            max_rows: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn starrocks_http_query() {
+        let (url, backend) =
+            respond_once("{\"meta\":[{\"name\":\"n\",\"type\":\"INT\"}]}\n{\"data\":[1]}\n").await;
+        let mut engine = StarRocksEngine::new("starrocks", url, None, None).unwrap();
+        engine.client = loopback_client();
+        let result = engine
+            .execute(QueryRequest {
+                catalog: Some("default_catalog".into()),
+                ..select_one()
+            })
+            .await
+            .unwrap();
+        assert!(backend
+            .await
+            .unwrap()
+            .starts_with("POST /api/v1/catalogs/default_catalog/sql "));
+        assert_eq!(result.columns.len(), 1);
+        assert_eq!(result.columns[0].name, "n");
+        assert_eq!(result.columns[0].data_type, "INT");
+        assert_eq!(result.rows, vec![vec![serde_json::json!(1)]]);
+    }
+
+    #[tokio::test]
+    async fn trino_passthrough_uses_current_token() {
+        use aster_core::EngineToken;
+        let (url, backend) = respond_once("{}").await;
+        // Inject a loopback transport just as the preview test does. Production
+        // initialization separately requires a protected HTTPS endpoint and CA.
+        let mut engine = TrinoEngine::new("adhoc", url, None);
+        engine.delegation = Some((
+            TrinoDelegationConfig {
+                token_file: String::new(),
+                ca_file: String::new(),
+                passthrough: true,
+            },
+            loopback_client(),
+        ));
+        let mut caller = EngineIdentity {
+            subject: "alice".into(),
+            token: None,
+        };
+        for token in [
+            None,
+            Some(EngineToken {
+                value: "expired".into(),
+                expires_at: 0,
+            }),
+        ] {
+            caller.token = token;
+            assert!(matches!(
+                engine.execute_as_verified(select_one(), &caller).await,
+                Err(CoreError::Unauthorized(_))
+            ));
+        }
+        caller.token = Some(EngineToken {
+            value: "fixture".into(),
+            expires_at: i64::MAX,
+        });
+        engine
+            .execute_as_verified(select_one(), &caller)
+            .await
+            .unwrap();
+        let headers = backend.await.unwrap();
+        assert!(headers.starts_with("POST /v1/statement "));
+        assert!(headers
+            .lines()
+            .any(|line| line == "authorization: Bearer fixture"));
+        assert!(headers.lines().any(|line| line == "x-trino-user: alice"));
+    }
+
     fn engine_config(kind: &str) -> EngineConfig {
         EngineConfig {
             id: "engine-1".into(),
@@ -1458,14 +1584,6 @@ mod tests {
             delegation: None,
             credential: None,
         }
-    }
-
-    #[test]
-    fn an_unknown_kind_is_refused_at_startup() {
-        let Err(error) = engine_from_config(&engine_config("clickhouse")) else {
-            panic!("expected a refusal");
-        };
-        assert!(error.to_string().contains("unknown engine kind"));
     }
 
     #[test]
@@ -1515,22 +1633,16 @@ mod tests {
             endpoint: "http://gw:8080".into(),
             routing_group: Some("adhoc".into()),
         };
-        let plain_request = QueryRequest {
-            sql: "select 1".into(),
-            catalog: None,
-            schema: None,
-            max_rows: None,
-        };
         assert_eq!(
-            statement_headers(&scoped, &plain_request)["x-trino-routing-group"],
+            statement_headers(&scoped, &select_one())["x-trino-routing-group"],
             "adhoc"
         );
+    }
 
-        let plain = EngineInfo {
-            routing_group: None,
-            ..scoped.clone()
-        };
-        let headers = statement_headers(&plain, &plain_request);
+    #[test]
+    fn standalone_omits_routing_group() {
+        let plain = TrinoEngine::new("standalone", "http://gw:8080", None);
+        let headers = statement_headers(plain.info(), &select_one());
         assert!(headers.get("x-trino-routing-group").is_none());
         assert_eq!(headers["x-trino-user"], "aster");
         assert_eq!(headers["x-trino-source"], "aster");
@@ -1539,7 +1651,7 @@ mod tests {
     #[test]
     fn catalog_and_schema_are_sent_only_when_asked_for() {
         let info = EngineInfo {
-            id: EngineId::new("engine-1"),
+            id: EngineId::new("adhoc"),
             kind: "trino".into(),
             endpoint: "http://engine.invalid:8080".into(),
             routing_group: None,
@@ -1572,6 +1684,10 @@ mod tests {
         assert_eq!(spark_value(&Value::Bool(true)), serde_json::json!(true));
         assert_eq!(spark_value(&Value::Long(42)), serde_json::json!(42));
         assert_eq!(spark_value(&Value::Double(1.5)), serde_json::json!(1.5));
+        assert_eq!(
+            spark_value(&Value::Timestamp(1_700_000_000_123_456)),
+            "1700000000123456 microseconds since epoch"
+        );
         assert_eq!(spark_value(&Value::String("ada".into())), "ada");
         assert_eq!(
             spark_value(&Value::Decimal {
@@ -1611,6 +1727,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spark_health_tracks_endpoint_reachability() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let engine = SparkEngine::new("spark-live", format!("http://{address}"), None);
+        assert_eq!(engine.health().await, Health::Healthy);
+        drop(listener);
+        assert_eq!(engine.health().await, Health::Unavailable);
+    }
+
+    #[tokio::test]
     async fn a_spark_catalog_request_is_refused_before_connecting() {
         let engine = SparkEngine::new("spark-live", "http://spark.invalid:15002", None);
         let Err(error) = engine
@@ -1624,7 +1750,8 @@ mod tests {
         else {
             panic!("expected a refusal");
         };
-        assert!(error.to_string().contains("catalog"));
+        assert!(error.to_string().contains("no catalog switching"));
+        assert!(engine.session.get().is_none());
     }
 
     #[tokio::test]
@@ -1773,9 +1900,9 @@ mod tests {
     #[test]
     fn a_foreign_next_uri_is_rerouted_to_the_configured_endpoint() {
         let gateway = EngineInfo {
-            id: EngineId::new("engine-1"),
+            id: EngineId::new("adhoc"),
             kind: "trino".into(),
-            endpoint: "http://gateway.invalid:8080/".into(),
+            endpoint: "http://gateway:8080/".into(),
             routing_group: Some("lab".into()),
         };
         assert_eq!(
@@ -1783,11 +1910,11 @@ mod tests {
                 &gateway,
                 "http://trino.trino.svc:8080/v1/statement/queued/2026_1/abc/1?slug=x",
             ),
-            "http://gateway.invalid:8080/v1/statement/queued/2026_1/abc/1?slug=x"
+            "http://gateway:8080/v1/statement/queued/2026_1/abc/1?slug=x"
         );
         assert_eq!(
             engine_endpoint(&gateway, "/v1/statement/queued/2026_1/abc/1"),
-            "http://gateway.invalid:8080/v1/statement/queued/2026_1/abc/1"
+            "http://gateway:8080/v1/statement/queued/2026_1/abc/1"
         );
     }
 

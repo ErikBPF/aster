@@ -1077,10 +1077,18 @@ pub async fn catalog_inventory_page(
                     body.push_str("<p role=\"status\">Physical inventory unavailable; no accessible entries confirmed.</p>");
                     continue;
                 }
-                body.push_str("<table class=\"schema\"><tr><th>Object</th><th>Physical</th><th>Contract</th><th>Semantics</th></tr>");
+                body.push_str("<table class=\"schema\"><tr><th>Object</th><th>Physical</th><th>Contract</th><th>Semantics</th><th>Top-level fields with direct or nested declarations</th></tr>");
                 for entry in inventory["entries"].as_array().into_iter().flatten() {
+                    let fields = entry["semantics"]["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(|name| format!("<code>{}</code>", escape(name)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     body.push_str(&format!(
-                        "<tr><td>{}</td><td>present</td><td>{}</td><td>{}</td></tr>",
+                        "<tr><td>{}</td><td>present</td><td>{}</td><td>{}</td><td>{fields}</td></tr>",
                         escape(entry["physicalName"].as_str().unwrap_or("")),
                         escape(entry["contract"]["status"].as_str().unwrap_or("unknown")),
                         escape(entry["semantics"]["status"].as_str().unwrap_or("unknown"))
@@ -1153,15 +1161,16 @@ pub async fn contracts(
         }
         if !contract.fields.is_empty() {
             body.push_str(
-                "<table class=\"schema\"><tr><th>field</th><th>type</th><th>required</th></tr>",
+                "<table class=\"schema\"><tr><th>field</th><th>type</th><th>required</th><th>semantic type</th></tr>",
             );
             for field in &contract.fields {
                 body.push_str(&format!(
                     "<tr><td><code>{name}</code></td><td class=\"muted\">{data_type}</td>\
-                     <td class=\"muted\">{required}</td></tr>",
+                     <td class=\"muted\">{required}</td><td class=\"muted\">{semantic_type}</td></tr>",
                     name = escape(&field.name),
                     data_type = escape(field.data_type.as_deref().unwrap_or("")),
                     required = if field.required { "yes" } else { "no" },
+                    semantic_type = escape(field.semantic_type.as_deref().unwrap_or("")),
                 ));
             }
             body.push_str("</table>");

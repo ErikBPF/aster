@@ -11,7 +11,7 @@ for line in index.splitlines():
         continue
     flows, lane, owner, link, count = line.strip("| ").split(" | ")
     path = link.split("(../")[1].removesuffix(")")
-    if not re.fullmatch(r"(?:crates/[\w-]+|features|charts/aster|terraform/access-policy)/(?:[\w-]+/)*[\w-]+[.]feature", path, re.I):
+    if not re.fullmatch(r"(?:(?:crates/[\w-]+|features|docker|tests/e2e|charts/aster|terraform/access-policy)/(?:[\w-]+/)*)?[\w-]+[.]feature", path, re.I):
         raise ValueError("Unexpected feature path")
     if (root / path).resolve() != root / path:
         raise ValueError("Unexpected feature path")

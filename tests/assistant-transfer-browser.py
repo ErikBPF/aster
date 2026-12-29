@@ -90,4 +90,6 @@ def check(page):
     expect(page.locator('.cell').first.locator('.editor')).to_have_value('SELECT keep')
     assert not queries, queries
     page.unroute('**/api/query', refuse)
+    print('PASS transfer_sql')
+    print('PASS transfer_changed_destination')
     print('ASSISTANT_TRANSFER_BROWSER_OK')

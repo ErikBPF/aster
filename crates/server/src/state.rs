@@ -358,6 +358,66 @@ mod tests {
         assert_eq!(user_helpers_key("alice"), "aster:v1:user-helpers:alice");
     }
 
+    async fn replica_session(revoke: bool) {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        let config = aster_core::AppConfig::from_env().unwrap();
+        let a = crate::build_state(config.clone()).await.unwrap();
+        let session = a
+            .sessions
+            .create("alice", vec![Role::Editor], vec![], None, crate::now())
+            .await
+            .unwrap();
+        let cookie = format!("aster_session={}", session.sid);
+        let request = |path| {
+            Request::builder()
+                .uri(path)
+                .header("cookie", &cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+        // Only one router may own this disposable Git checkout at a time.
+        // Reopening both replicas also rules out process-local session state.
+        drop(a);
+        let second = crate::app(crate::build_state(config.clone()).await.unwrap());
+        assert_eq!(
+            second
+                .clone()
+                .oneshot(request("/api/notebooks"))
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        if revoke {
+            assert_eq!(
+                second.oneshot(request("/logout")).await.unwrap().status(),
+                303
+            );
+            assert_eq!(
+                crate::app(crate::build_state(config).await.unwrap())
+                    .oneshot(request("/api/notebooks"))
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable Valkey via just bdd-fixtures"]
+    async fn replica_accepts_session() {
+        replica_session(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable Valkey via just bdd-fixtures"]
+    async fn replica_revokes_session() {
+        replica_session(true).await;
+    }
+
     /// Proves the cross-container claim: two independent connections (what two
     /// replicas are) share one session and one handshake. Ignored by default
     /// because it needs a live Valkey; run with

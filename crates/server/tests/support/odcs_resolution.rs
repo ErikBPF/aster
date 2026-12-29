@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
+#[path = "odcs_sidecar.rs"]
+mod sidecar;
+
 const GROUP: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const USER: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
@@ -283,7 +286,7 @@ async fn run_case_inner(
 ) {
     let review = inventory.unwrap_or("");
     let with_preview = review == "preview-orders";
-    let mock = with_preview || review == "mock-table";
+    let mock = with_preview || matches!(review, "mock-table" | "sidecar");
     let inventory = inventory.is_some();
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("compiled")).unwrap();
@@ -332,6 +335,9 @@ async fn run_case_inner(
     }
     if inventory {
         document["team"] = json!({"name":"alpha","members":[{"username":"alice","role":"owner"}]});
+    }
+    if review == "fields" {
+        document["schema"][0]["properties"][0]["name"] = json!("net<label>");
     }
     if let Some(case) = review.strip_prefix("nested-") {
         let (shape, annotation) = case.split_once(':').unwrap();
@@ -463,6 +469,9 @@ async fn run_case_inner(
             std::fs::read(root.join("bindings.json")).unwrap(),
         )
         .unwrap();
+        if review == "sidecar" {
+            sidecar::install(&root, dir.path(), &pins);
+        }
         bundle = aster_server::odcs_intake::load_bundle(
             dir.path(),
             pins["manifestSha256"].as_str().unwrap(),
@@ -654,6 +663,10 @@ async fn run_case_inner(
         metrics: Arc::new(Metrics::new()),
     }));
     let cookie = format!("aster_session={}", session.sid);
+    if review == "sidecar" {
+        sidecar::check(&router, &cookie, dir.path()).await;
+        return;
+    }
     if review == "detail-binding" {
         let inspect = router.clone();
         use base64::Engine as _;
@@ -1021,6 +1034,14 @@ async fn run_case_inner(
             },
             "nested property annotation must remain visible: {review}"
         );
+        assert_eq!(
+            context["entries"][0]["semantics"]["fields"],
+            if review.ends_with(":none") {
+                json!([])
+            } else {
+                json!(["details"])
+            }
+        );
         assert_eq!(context["entries"][0]["queryAuthorization"], "not_evaluated");
         return;
     }
@@ -1046,6 +1067,53 @@ async fn run_case_inner(
         assert_eq!(context["entries"][1]["physicalName"], "uncovered");
         assert_eq!(context["entries"][1]["contract"]["status"], "not_admitted");
         assert_eq!(context["entries"][1]["semantics"]["status"], "unknown");
+        if review == "fields" {
+            let orders = &context["entries"][0];
+            assert_eq!(orders["semantics"]["fields"], json!(["net<label>"]));
+            assert_eq!(orders["queryAuthorization"], "not_evaluated");
+            assert_eq!(context["entries"][1]["semantics"]["fields"], json!([]));
+            let page = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/catalog/inventory")
+                        .header("cookie", &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(page.status(), StatusCode::OK);
+            let html =
+                String::from_utf8(to_bytes(page.into_body(), 1 << 20).await.unwrap().to_vec())
+                    .unwrap();
+            assert!(html.contains("<td>orders</td><td>present</td><td>admitted</td><td>declared</td><td><code>net&lt;label&gt;</code></td>"));
+            assert!(!html.contains("net<label>"));
+            assert!(html.contains("Top-level fields with direct or nested declarations"));
+            std::fs::write(
+                dir.path().join("grants.json"),
+                json!({"formatVersion":1,"version":"revoked","grants":[]}).to_string(),
+            )
+            .unwrap();
+            let (status, body) = request(
+                &router,
+                "ListCatalogInventory",
+                &cookie,
+                json!({"catalog":"warehouse","namespaceSegments":["sales.eu"]}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let revoked: Value =
+                serde_json::from_str(body["contextJson"].as_str().unwrap()).unwrap();
+            assert_eq!(revoked["entries"][0]["physicalName"], "orders");
+            assert_eq!(
+                revoked["entries"][0]["semantics"],
+                json!({"status":"unknown","fields":[]})
+            );
+            assert!(!body.to_string().contains("net<label>"));
+            assert!(html.contains("Query-target authorization is not yet enforced"));
+            return;
+        }
         assert_eq!(
             detail_calls.load(std::sync::atomic::Ordering::SeqCst),
             0,

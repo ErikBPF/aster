@@ -550,6 +550,7 @@ mod tests {
         assert_eq!(engines[0].id, "adhoc");
         assert_eq!(engines[0].endpoint, "http://gw:8080");
         assert_eq!(engines[0].routing_group.as_deref(), Some("adhoc"));
+        assert_eq!(engines[1].id, "etl");
         assert_eq!(engines[1].routing_group.as_deref(), Some("etl"));
     }
 

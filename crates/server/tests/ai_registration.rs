@@ -19,7 +19,7 @@ async fn fake_model(
     sql: &'static str,
 ) -> (
     String,
-    Arc<Mutex<Vec<(String, String)>>>,
+    Arc<Mutex<Vec<(String, String, String)>>>,
     tokio::task::JoinHandle<()>,
 ) {
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -29,9 +29,15 @@ async fn fake_model(
         post(move |headers: HeaderMap, Json(body): Json<Value>| {
             let captured = Arc::clone(&captured);
             async move {
+                assert!(headers["user-agent"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("aster/"));
+                assert!(!headers.contains_key("cookie"));
                 let model = body["model"].as_str().unwrap().to_owned();
                 let auth = headers["authorization"].to_str().unwrap().to_owned();
-                captured.lock().unwrap().push((model, auth));
+                let session = headers["x-opencode-session"].to_str().unwrap().to_owned();
+                captured.lock().unwrap().push((model, auth, session));
                 Json(json!({"choices":[{"message":{"content":sql}}]}))
             }
         }),
@@ -450,6 +456,302 @@ async fn helper_choice_read_requires_notebook_role_on_rest_and_connect() {
     }
 }
 
+async fn register_helper(app: &Router, who: &str, name: &str, url: &str) -> StatusCode {
+    call(
+        app,
+        "PUT",
+        &format!("/api/llm/{name}"),
+        Some(who),
+        "editor",
+        Some(json!({"base_url": url, "model": name, "api_key": "fixture-key"})),
+    )
+    .await
+    .0
+}
+
+async fn ask(app: &Router, who: &str, role: &str, helper: Option<&str>) -> (StatusCode, Value) {
+    let mut body = json!({"prompt":"one query"});
+    if let Some(id) = helper {
+        body["helper"] = json!(id);
+    }
+    let (status, reply, _) = call(app, "POST", "/api/ai", Some(who), role, Some(body)).await;
+    (status, reply)
+}
+
+#[tokio::test]
+async fn registration_rejects_encoded_path_separator() {
+    let status = register_helper(
+        &test_app(),
+        "alice",
+        "..%2Fescape",
+        "https://example.invalid",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn registration_refuses_embedded_credentials_without_persistence() {
+    let app = test_app();
+    assert_eq!(
+        register_helper(
+            &app,
+            "alice",
+            "unsafe",
+            "https://user:password@example.invalid"
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, list, _) = call(&app, "GET", "/api/llm", Some("alice"), "editor", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!([]));
+}
+
+#[tokio::test]
+async fn legacy_url_credentials_block_generation_before_dispatch() {
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    let store = Arc::new(InMemoryLlm::new());
+    store
+        .put(LlmConfig {
+            subject: "alice".into(),
+            id: "legacy".into(),
+            base_url: url.replacen("http://", "http://url-user:url-secret@", 1),
+            model: "test".into(),
+            api_key: "fixture".into(),
+        })
+        .await
+        .unwrap();
+    let app = test_app_with_llm(store);
+    let (status, list, text) = call(&app, "GET", "/api/llm", Some("alice"), "editor", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list[0]["id"], "legacy");
+    assert!(!text.contains("url-user") && !text.contains("url-secret"));
+    assert_eq!(
+        ask(&app, "alice", "editor", Some("legacy")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(
+        register_helper(&app, "alice", "legacy", &url).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask(&app, "alice", "editor", Some("legacy")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn deleting_one_helper_keeps_the_other() {
+    let app = test_app();
+    for name in ["lab-qwen", "cloud"] {
+        assert_eq!(
+            register_helper(&app, "alice", name, "https://example.invalid").await,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        call(
+            &app,
+            "DELETE",
+            "/api/llm/lab-qwen",
+            Some("alice"),
+            "editor",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, list, _) = call(&app, "GET", "/api/llm", Some("alice"), "editor", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["id"], "cloud");
+}
+
+#[tokio::test]
+async fn named_helper_returns_its_sql_and_uses_its_token() {
+    let app = test_app();
+    let (lab_url, lab_calls, lab_task) = fake_model("SELECT 11").await;
+    let (cloud_url, cloud_calls, cloud_task) = fake_model("SELECT 22").await;
+    for (name, url, token) in [
+        ("lab-qwen", lab_url, "lab-key"),
+        ("cloud", cloud_url, "cloud-key"),
+    ] {
+        let (status, _, _) = call(
+            &app,
+            "PUT",
+            &format!("/api/llm/{name}"),
+            Some("alice"),
+            "editor",
+            Some(json!({"base_url":url,"model":name,"api_key":token})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (status, body) = ask(&app, "alice", "editor", Some("cloud")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["sql"], "SELECT 22");
+    assert!(lab_calls.lock().unwrap().is_empty());
+    let calls = cloud_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0 == "cloud" && calls[0].1 == "Bearer cloud-key");
+    lab_task.abort();
+    cloud_task.abort();
+}
+
+#[tokio::test]
+async fn omitted_helper_uses_the_registered_endpoint() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 7").await;
+    assert_eq!(
+        register_helper(&app, "alice", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    let (status, body) = ask(&app, "alice", "editor", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["sql"], "SELECT 7");
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "lab-qwen");
+    task.abort();
+}
+
+#[tokio::test]
+async fn no_registered_endpoint_is_reported() {
+    let (status, error) = ask(&test_app(), "alice", "editor", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(error["error"], "no llm endpoint registered");
+}
+
+#[tokio::test]
+async fn missing_personal_helper_reports_requested_name() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    assert_eq!(
+        register_helper(&app, "alice", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    for name in ["missing", "personal/other"] {
+        let (status, error) = ask(&app, "alice", "editor", Some(name)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(error["error"].as_str().unwrap().contains(name), "{error}");
+        assert!(!error.to_string().contains("lab-qwen"));
+    }
+    assert!(calls.lock().unwrap().is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn empty_helper_does_not_select_a_default() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    assert_eq!(
+        register_helper(&app, "alice", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask(&app, "alice", "editor", Some("")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(ask(&app, "alice", "editor", None).await.0, StatusCode::OK);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn viewer_cannot_spend_a_registered_token() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    assert_eq!(
+        register_helper(&app, "bob", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask(&app, "bob", "viewer", None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(ask(&app, "bob", "editor", None).await.0, StatusCode::OK);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+async fn ask_with_browser_session(app: &Router, session: &str) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/ai")
+                .header("content-type", "application/json")
+                .header("x-aster-subject", "alice")
+                .header("x-aster-roles", "editor")
+                .header("cookie", "browser-only=private")
+                .header("x-opencode-session", session)
+                .body(Body::from(json!({"prompt":"one query"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn browser_sessions_cannot_select_upstream_context() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    assert_eq!(
+        register_helper(&app, "alice", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    for _ in 0..2 {
+        ask_with_browser_session(&app, "browser-123").await;
+    }
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_ne!(calls[0].2, calls[1].2);
+    assert!(calls.iter().all(|call| call.2 != "browser-123"));
+    task.abort();
+}
+
+#[tokio::test]
+async fn malformed_browser_session_is_not_forwarded() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    assert_eq!(
+        register_helper(&app, "alice", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    ask_with_browser_session(&app, "not a session").await;
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(aster_core::llm::valid_id(&calls[0].2));
+    task.abort();
+}
+
+#[tokio::test]
+async fn standalone_prompts_get_independent_upstream_sessions() {
+    let app = test_app();
+    let (url, calls, task) = fake_model("SELECT 1").await;
+    assert_eq!(
+        register_helper(&app, "alice", "lab-qwen", &url).await,
+        StatusCode::OK
+    );
+    for _ in 0..2 {
+        assert_eq!(ask(&app, "alice", "editor", None).await.0, StatusCode::OK);
+    }
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].2.is_empty() && !calls[1].2.is_empty());
+    assert_ne!(calls[0].2, calls[1].2);
+    task.abort();
+}
+
 #[tokio::test]
 async fn personal_helpers_route_by_subject_and_name_without_exposing_tokens() {
     let (first_url, first_calls, first_task) = fake_model("SELECT 11").await;
@@ -495,7 +797,11 @@ async fn personal_helpers_route_by_subject_and_name_without_exposing_tokens() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer["sql"], "SELECT 11");
-    assert_eq!(first_calls.lock().unwrap().len(), 1);
+    {
+        let calls = first_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0 == "model-11" && calls[0].1 == "Bearer token-11");
+    }
     assert_eq!(second_calls.lock().unwrap().len(), 0);
 
     let (status, answer, _) = call(
@@ -641,7 +947,10 @@ async fn personal_helpers_route_by_subject_and_name_without_exposing_tokens() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer["sql"], "SELECT 22");
-    assert_eq!(second_calls.lock().unwrap().len(), 5);
+    assert_eq!(first_calls.lock().unwrap().len(), 1);
+    let calls = second_calls.lock().unwrap();
+    assert_eq!(calls.len(), 5);
+    assert!(calls[4].0 == "model-bob" && calls[4].1 == "Bearer token-bob");
 
     first_task.abort();
     second_task.abort();
@@ -1037,4 +1346,83 @@ async fn personal_team_capability_does_not_override_git_policy_denial() {
         .header("cookie", format!("aster_session={}", session.sid)).header("content-type", "application/json")
         .body(Body::from(json!({"base_url":"https://models.example.invalid","model":"qwen","api_key":"fixture-token"}).to_string())).unwrap()).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+async fn working_state(app: &Router, who: Option<&str>, write: Option<Value>) -> Value {
+    let method = if write.is_some() { "PUT" } else { "GET" };
+    let (status, body, _) = call(app, method, "/api/state", who, "editor", write).await;
+    if who.is_some() {
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_object());
+    } else {
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    body
+}
+
+#[tokio::test]
+async fn restore_working_state() {
+    let app = test_app();
+    let state = json!({"notebook":"sales","cell":"c2","engine":"trino-local","helper":null});
+    working_state(&app, Some("alice"), Some(state.clone())).await;
+    assert_eq!(working_state(&app, Some("alice"), None).await, state);
+}
+
+#[tokio::test]
+async fn working_state_is_private() {
+    let app = test_app();
+    let state = json!({"notebook":"sales","cell":"c1","engine":"trino-local","helper":null});
+    working_state(&app, Some("alice"), Some(state.clone())).await;
+    assert_eq!(working_state(&app, Some("alice"), None).await, state);
+    assert_eq!(
+        working_state(&app, Some("bob"), None).await,
+        json!(WorkingState::default())
+    );
+}
+
+#[tokio::test]
+async fn working_state_requires_identity() {
+    let app = test_app();
+    working_state(&app, None, None).await;
+    working_state(&app, None, Some(json!({"notebook":"sales"}))).await;
+}
+
+#[tokio::test]
+async fn working_state_starts_empty() {
+    assert_eq!(
+        working_state(&test_app(), Some("carol"), None).await,
+        json!(WorkingState::default())
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_notebook_choices_remain_distinct() {
+    let app = notebook_helper_app().await;
+    async fn select(app: &Router, notebook: &str, id: &str) {
+        assert_eq!(
+            register_helper(app, "alice", id, "http://127.0.0.1:9/v1").await,
+            StatusCode::OK
+        );
+        let path = format!("/api/notebooks/{notebook}/helper");
+        let (status, _, _) = call(
+            app,
+            "PUT",
+            &path,
+            Some("alice"),
+            "editor",
+            Some(json!({"helper":id})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    tokio::join!(
+        select(&app, "sales", "alpha"),
+        select(&app, "forecast", "beta")
+    );
+    for (notebook, expected) in [("sales", "alpha"), ("forecast", "beta")] {
+        let path = format!("/api/notebooks/{notebook}/helper");
+        let (status, body, _) = call(&app, "GET", &path, Some("alice"), "editor", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["helper"], expected);
+    }
 }

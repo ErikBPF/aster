@@ -230,9 +230,17 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
         assert_eq!(rows, json!([[1, "alpha"], [2, "beta"]]));
         // managed-access-trino.feature uses the public sales/east pair.
         // Only the native catalog alias is polaris.
-        for forbidden in [
-            "SELECT * FROM tpch.tiny.orders LIMIT 1",
-            "SELECT * FROM payroll.hr.salaries",
+        for (forbidden, checkpoint) in [
+            ("SELECT * FROM tpch.tiny.orders LIMIT 1", None),
+            (
+                "SELECT * FROM polaris.sales.storage_probe",
+                Some("admitted_denial"),
+            ),
+            ("SELECT * FROM payroll.hr.salaries", Some("payroll_denial")),
+            (
+                "SELECT * FROM foreign_catalog.private.orders",
+                Some("foreign_denial"),
+            ),
         ] {
             let (status, result) = query(&app, &alice.sid, connect, forbidden).await;
             assert!(!status.is_success(), "qualified SQL bypassed Trino policy");
@@ -242,6 +250,10 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
             );
             assert!(result.get("rows").is_none() && result.get("rowsJson").is_none());
             assert!(!result.to_string().contains("salary-control"));
+            assert!(!result.to_string().contains("foreign-control"));
+            if let (true, Some(name)) = (connect, checkpoint) {
+                println!("FIXTURE_PASS {name}");
+            }
         }
         let (status, result) = query(&app, &bob.sid, connect, sql).await;
         assert_ne!(
@@ -253,12 +265,15 @@ async fn protected_rest_and_connect_use_trino_table_policy() {
             result.to_string().contains("Access Denied"),
             "Bob denial: {result}"
         );
+        assert!(result.get("rows").is_none() && result.get("rowsJson").is_none());
+        assert!(!result.to_string().contains("alpha") && !result.to_string().contains("beta"));
     }
+    println!("FIXTURE_PASS identity_denial");
     let events = audit.events().await.unwrap();
-    assert_eq!(events.len(), 8);
+    assert_eq!(events.len(), 12);
     assert_eq!(
         events.iter().map(|event| event.ok).collect::<Vec<_>>(),
-        vec![true, false, false, false, true, false, false, false]
+        vec![true, false, false, false, false, false, true, false, false, false, false, false]
     );
     assert!(events
         .iter()

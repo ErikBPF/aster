@@ -13,6 +13,8 @@ import time
 import urllib.error
 import urllib.request
 
+import yaml
+
 
 COMPOSE = Path(__file__).with_name("polaris-delta.compose.yaml")
 PACKAGES = ",".join(
@@ -49,25 +51,33 @@ def compose(project: str, values: dict[str, str], *args: str, expected: int = 0)
     return output
 
 
-def spark(project: str, values: dict[str, str], mode: str, *, missing: bool = False) -> str:
+def resolve_packages(project, values):
+    # Compose networks may have no route to Maven Central.
+    # Populate only this project's Ivy cache, without passing service credentials.
+    compose(project, values, "create", "spark")
+    image = yaml.safe_load(COMPOSE.read_text())["services"]["spark"]["image"]
+    subprocess.run([
+        "docker", "run", "--rm", "--user", "0:0", "-v", f"{project}_ivy:/tmp/.ivy2",
+        "-v", f"{COMPOSE.parent.resolve()}/polaris-delta-spark.py:/fixture/client.py:ro",
+        "--entrypoint", "/opt/spark/bin/spark-submit", image, "--master", "local[2]",
+        "--packages", PACKAGES, "--conf", "spark.jars.ivy=/tmp/.ivy2",
+        "--repositories", "https://repo.maven.apache.org/maven2",
+        "/fixture/client.py", "resolve",
+    ], check=True)
+
+
+def spark(project: str, values: dict[str, str], mode: str, *, failure: str | None = None) -> str:
     args = (
         "run", "--rm", "spark", "--master", "local[2]", "--packages", PACKAGES,
         "--conf", "spark.jars.ivy=/tmp/.ivy2", "--driver-memory", "2g",
         "/fixture/polaris-delta-spark.py", mode,
     )
-    if missing:
-        result = subprocess.run(
-            ["docker", "compose", "-f", str(COMPOSE), "-p", project, *args],
-            env={**os.environ, **values}, capture_output=True, text=True,
-        )
-        output = result.stdout + result.stderr
-        if result.returncode == 0 or "TABLE_OR_VIEW_NOT_FOUND" not in output or \
-                "AssertionError: Polaris Generic Table did not resolve Delta rows" not in output:
-            raise RuntimeError("pre-registration row-read did not fail for the missing table: " +
-                               redacted(output[-800:], values))
-        print("V9C_ROW_READ_RED")
+    output = compose(project, values, *args, expected=1 if failure else 0)
+    if failure:
+        if ("AssertionError: Polaris Generic Table did not resolve Delta rows" not in output
+                or failure not in output or "V9C_DELTA_ROWS_OK" in output):
+            raise RuntimeError(f"expected failed Delta read with {failure}")
         return output
-    output = compose(project, values, *args)
     marker = "V9C_DELTA_LOG_SEEDED" if mode == "seed" else \
         f"V9C_DELTA_ROWS_OK version={1 if mode == 'append' else 0}"
     if marker not in output:
@@ -159,11 +169,13 @@ def main() -> None:
         api(base, "/api/catalog/v1/v9c_catalog/namespaces", token=access, method="POST",
             body={"namespace": ["sales"]})
         print("V9C_S3_CATALOG_READY")
+        resolve_packages(project, values)
         spark(project, values, "seed")
         log = "sales/orders_delta/_delta_log/00000000000000000000.json"
         compose(project, values, "run", "--rm", "aws", "--endpoint-url", "http://rustfs:9000",
                 "s3api", "head-object", "--bucket", bucket, "--key", log)
-        spark(project, values, "read", missing=True)
+        spark(project, values, "read", failure="TABLE_OR_VIEW_NOT_FOUND")
+        print("V9C_ROW_READ_RED")
         path = "/api/catalog/polaris/v1/v9c_catalog/namespaces/sales/generic-tables"
         location = f"s3://{bucket}/sales/orders_delta"
         api(base, path, token=access, method="POST",
@@ -176,10 +188,14 @@ def main() -> None:
             raise RuntimeError("Generic Table list/load did not match the registered Delta fixture")
         print("V9C_GENERIC_REGISTERED")
         spark(project, values, "read")
+        denied = dict(values, V9C_S3_SECRET=secrets.token_hex(24))
+        spark(project, denied, "read", failure="V9C_REGISTERED_S3_DENIED")
+        print("FIXTURE_PASS registered_delta_unreadable registration=ok read=denied")
         spark(project, values, "append")
         compose(project, values, "run", "--rm", "aws", "--endpoint-url", "http://rustfs:9000",
                 "s3api", "head-object", "--bucket", bucket, "--key",
                 "sales/orders_delta/_delta_log/00000000000000000001.json")
+        print(f"FIXTURE_PASS registered_delta_rows Spark 3.5.6 {PACKAGES}")
         print("polaris-delta-validation OK")
     finally:
         primary_error = sys.exc_info()[0]

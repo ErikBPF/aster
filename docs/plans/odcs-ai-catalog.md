@@ -1,5 +1,47 @@
 # ODCS-first AI, semantics and catalog plan
 
+## Catalog authority and StarRocks validation (r25)
+
+**Accepted direction, 2026-12-29.** This section supersedes the universal
+contract requirement, owner-only discovery and Aster team grants as the
+authority for catalog metadata in earlier revisions. It describes intended
+behavior. Current code and historical test results still reflect earlier rules.
+
+> 1 - All data in catalog can be read independently of contracts. This necessity should be toggable depending on domain definition. Always use starrocks as first validation engine; 2 - Contract metadata visualization should follow browse permission from polaris; 3 - Lets better define apps frontiers: Catalog is always the canonical provider for data access and management. Any engine (spark, trino, etc) need to have users/SAs permissioned there to interact with data. In aster our main case is credential passthrough with starrocks. All query, browse, etc permissions must be granted to user and passed through by engine. We can also use groups to control access to compute engines; 4 - lets defer those untill implemented
+
+| Boundary | Responsibility |
+|---|---|
+| Polaris | Authorize each user or service account for the requested operation on the actual data. Browse controls visibility of the corresponding contract metadata. Read and management permissions remain independent. |
+| StarRocks first, then other engines | Preserve the verified caller through catalog access and enforce the catalog decision on every referenced object. A privileged shared account cannot substitute for a denied or missing caller. |
+| Aster | Authenticate, route and restrict compute by group. Use the caller identity for direct catalog browsing too. A compute grant, admin profile or contract never grants catalog privileges. |
+| Domain | Ordinary reads need no contract by default. A domain may require contract coverage in addition to catalog permission. |
+
+**First validation.** Use fresh identities with the same StarRocks compute
+grant. On an uncovered table in an ordinary domain, a reader gets the seeded
+rows and a browse-only user sees metadata but cannot read. On a covered table,
+revoke browse and recheck inventory, detail and direct contract requests.
+The contract must disappear even with a stale Aster team grant. Remove
+compute from the reader and verify StarRocks receives no query. Verify that
+a service account is limited to its own Polaris permissions. Capture the
+effective identity at Polaris for browse and execution. A successful login
+or forwarded header alone cannot establish that identity.
+
+For a contract-required domain, exercise a covered table, an uncovered
+table and joins or views that reference both. Require proof at the catalog
+or engine for every target. Refuse unsupported enforcement instead of
+trusting a selected contract, SQL text inspection or a client-supplied
+identity. Reuse the same suite for later engines after StarRocks.
+
+**Evidence and limits.** In the delivery worktree based on `2dbd802`,
+`crates/catalogs/src/lib.rs` supports caller-token browsing on protected
+Polaris catalogs. `crates/server/src/catalog_inventory.rs` still filters on
+schema ownership and admitted artifacts. The simulation in
+`examples/starrocks-authentik-polaris/k8s/aster.yaml` uses a protected engine
+binding and a configured catalog credential with a development metadata
+override. `tests/aster-sim-login.py` exercises a positive Alice path.
+The existing `just e2e compute` and `just e2e catalog` runs establish
+connectivity and row parity only. None proves the new authorization matrix.
+
 ## Accepted demo continuation r24, 2026-10-09
 
 **Human seed, verbatim:** “we need to test notebooks. Also catalogs should be
@@ -44,10 +86,10 @@ activation, AI integration, semantic-sidecar execution and production rollout ar
 out of scope. Remaining factual frontier: exact tiny schemas/table inventory,
 adapter transport bounds, browser routing and repeatable isolated deployment.
 
-**Behavior contract:** `crates/server/features/benchmark-notebooks.feature`
-records agreed examples; draft until executable checks bind and fail. Delivery
-and rollback are in the r24 section of `odcs-ai-catalog-ip.md`; observed results
-and unresolved limitations belong in `odcs-ai-catalog-rv.md`.
+**Behavior contract:** `tests/e2e/benchmark/benchmark-notebooks.feature`
+records five examples bound to `just e2e benchmark` on a disposable local stack.
+The r24 section of `odcs-ai-catalog-ip.md` covers delivery and rollback.
+See `odcs-ai-catalog-rv.md` for the isolated demo evidence and limitations.
 
 **R24 delivery:** Helm revision 8 is deployed on the isolated Build-host demo. Real
 browser notebook queries, persistence across server restart, all 33 native

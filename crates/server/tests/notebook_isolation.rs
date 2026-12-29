@@ -108,6 +108,9 @@ impl TeamGitVerifier for VerifiedTarget {
         repository_id: u64,
         branch: &str,
     ) -> Result<String> {
+        if branch == "transferred" {
+            return Err(CoreError::Storage("repository identity changed".into()));
+        }
         if branch == "absent" {
             return Err(CoreError::Storage("default ref unavailable".into()));
         }
@@ -316,6 +319,7 @@ async fn postgres_team_target_route_refreshes_membership_on_every_workspace_requ
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     task.abort();
+    println!("FIXTURE_PASS team_membership_revocation");
 }
 
 #[tokio::test]
@@ -424,6 +428,7 @@ async fn postgres_team_target_route_uses_fresh_uuid_groups_and_never_activates_w
         ("example/other", "main", StatusCode::FORBIDDEN),
         ("example/alpha", "main?bad", StatusCode::BAD_REQUEST),
         ("example/alpha", "absent", StatusCode::BAD_GATEWAY),
+        ("example/alpha", "transferred", StatusCode::BAD_GATEWAY),
     ] {
         assert_eq!(
             call(
@@ -560,6 +565,7 @@ async fn postgres_team_target_route_uses_fresh_uuid_groups_and_never_activates_w
         (actor.as_str(), repository_id, installation_id),
         ("alice", 74, 42)
     );
+    println!("FIXTURE_PASS team_target_verification");
 }
 
 #[tokio::test]
@@ -1785,6 +1791,7 @@ async fn postgres_team_target_route_multi_repository_registry_is_scoped_and_vers
             status
         );
     }
+    println!("FIXTURE_PASS workspace_repository_versions");
     *current.0.lock().unwrap() = vec![MEMBER.into()];
     let response = call(&f.app, "POST", configure, Some(&sid),
         json!({"team":team,"repository":"example/analytics","defaultBranch":"main","expectedVersion":"1"}), &headers).await;
@@ -1816,6 +1823,7 @@ async fn postgres_team_target_route_multi_repository_registry_is_scoped_and_vers
         .status(),
         StatusCode::FORBIDDEN
     );
+    println!("FIXTURE_PASS workspace_repository_access");
 }
 
 #[tokio::test]
@@ -2250,10 +2258,19 @@ impl aster_core::workspace::WorkspaceHosting for WorkspaceGitFixture {
         repository: &str,
         _: u64,
         _: u64,
-        _: &str,
-        _: &str,
+        head: &str,
+        base: &str,
         _: &str,
     ) -> std::result::Result<String, aster_core::workspace::WorkspacePullRequestFailure> {
+        assert_eq!(repository, "acme/rpc");
+        assert_eq!(base, "main");
+        let bare = std::env::var("ASTER_TEST_HTTPS_BARE").unwrap();
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", &format!("refs/heads/{head}")])
+            .current_dir(bare)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && head.starts_with("aster/"));
         Ok(format!("https://github.com/{repository}/pull/1"))
     }
 }
@@ -2637,6 +2654,17 @@ async fn workspace_https_rpc_clone_draft_commit_and_owner_boundary() {
         .unwrap();
         server.abort();
         assert!(status.success(), "real workspace browser flow must pass");
+        let base = std::process::Command::new("git")
+            .args(["rev-parse", "refs/heads/main"])
+            .current_dir(std::env::var("ASTER_TEST_HTTPS_BARE").unwrap())
+            .output()
+            .unwrap();
+        assert!(base.status.success());
+        assert_eq!(
+            String::from_utf8(base.stdout).unwrap().trim(),
+            std::env::var("ASTER_TEST_HTTPS_SEED_OID").unwrap()
+        );
+        println!("FIXTURE_PASS workspace_explicit_pr");
     }
 }
 

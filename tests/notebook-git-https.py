@@ -8,6 +8,7 @@ import pathlib
 import shutil
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -155,10 +156,11 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
     env = os.environ.copy()
     env["PATH"] = f"{shim_dir}:{PROJECT_ROOT}/.devenv/profile/bin:{env.get('PATH', '')}"
     env["RUSTC_WRAPPER"] = ""
-    common_git = pathlib.Path(run("git", "-C", str(PROJECT_ROOT), "rev-parse",
-                                  "--path-format=absolute", "--git-common-dir"))
-    env.setdefault("CARGO_TARGET_DIR", str(common_git.parent / "target"))
-    env.setdefault("PROTOC", shutil.which("protoc") or "protoc")
+    if len(sys.argv) == 1:
+        common_git = pathlib.Path(run("git", "-C", str(PROJECT_ROOT), "rev-parse",
+                                      "--path-format=absolute", "--git-common-dir"))
+        env.setdefault("CARGO_TARGET_DIR", str(common_git.parent / "target"))
+        env.setdefault("PROTOC", shutil.which("protoc") or "protoc")
     env["ASTER_TEST_HTTPS_CHECKOUT"] = str(checkout)
     env["ASTER_TEST_HTTPS_BARE"] = str(bare)
     env["ASTER_TEST_HTTPS_URL"] = url
@@ -169,8 +171,11 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
     env["ASTER_TEST_HTTPS_PUSH_STARTED"] = str(push_started)
     env["ASTER_TEST_HTTPS_DENY_PUSH_FILE"] = str(deny_push)
     env["ASTER_TEST_GIT_ARGV_LOG"] = str(argv_log)
+    # The workspace suite passes its compiled test binary to avoid recursive Cargo.
+    runner = (sys.argv[1:] if len(sys.argv) == 2 else
+              ["cargo", "test", "--workspace", "--test", "notebook_git_https", "--"])
     selected = subprocess.run(
-        ["cargo", "test", "-p", "aster-server", "--test", "notebook_git_https", "--", "--ignored", "--list"],
+        [*runner, "--ignored", "--list"],
         cwd=PROJECT_ROOT, env=env, text=True, capture_output=True,
     )
     selected_names = (
@@ -181,7 +186,7 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
     if selected.returncode or any(name not in selected.stdout for name in selected_names):
         raise RuntimeError("HTTPS Git test selection failed")
     result = subprocess.run(
-        ["cargo", "test", "-p", "aster-server", "--test", "notebook_git_https", "--", "--ignored", "--nocapture", "--test-threads=1"],
+        [*runner, "--ignored", "--nocapture", "--test-threads=1"],
         cwd=PROJECT_ROOT, env=env, text=True, capture_output=True,
     )
     output = result.stdout + result.stderr
@@ -193,14 +198,16 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
     if env.get("ASTER_TEST_WORKSPACE_GIT") == "1":
         # Earlier pinning tests advance main; this scenario approves its current tip.
         env["ASTER_TEST_HTTPS_SEED_OID"] = run("git", "rev-parse", "refs/heads/main", cwd=bare)
+        run("git", "clone", "--bare", "--quiet", str(bare), str(root / "reports.git"))
+        env["ASTER_TEST_REPORTS_URL"] = url.replace("/repo.git", "/reports.git")
         selected = subprocess.run(
-            ["cargo", "test", "-p", "aster-server", "--lib", "workspace_https_", "--", "--ignored", "--list"],
+            ["cargo", "test", "--workspace", "--lib", "workspace_https_", "--", "--ignored", "--list"],
             cwd=PROJECT_ROOT, env=env, text=True, capture_output=True,
         )
         if selected.returncode or "workspace::checkout_tests::workspace_https_two_approved_repositories_have_independent_recoverable_checkouts: test" not in selected.stdout:
             raise RuntimeError("workspace HTTPS test selection failed")
         result = subprocess.run(
-            ["cargo", "test", "-p", "aster-server", "--lib", "workspace_https_", "--", "--ignored", "--nocapture"],
+            ["cargo", "test", "--workspace", "--lib", "workspace_https_", "--", "--ignored", "--nocapture"],
             cwd=PROJECT_ROOT, env=env, text=True, capture_output=True,
         )
         output = result.stdout + result.stderr
@@ -210,13 +217,13 @@ with tempfile.TemporaryDirectory(prefix="aster-git-https-test-") as temp:
         workspace_git_failed = result.returncode != 0
     if env.get("ASTER_TEST_WORKSPACE_GIT") == "1":
         selected = subprocess.run(
-            ["cargo", "test", "-p", "aster-server", "--test", "notebook_isolation", "workspace_https_rpc_", "--", "--ignored", "--list"],
+            ["cargo", "test", "--workspace", "--test", "notebook_isolation", "workspace_https_rpc_", "--", "--ignored", "--list"],
             cwd=PROJECT_ROOT, env=env, text=True, capture_output=True,
         )
         if selected.returncode or "workspace_https_rpc_clone_draft_commit_and_owner_boundary: test" not in selected.stdout:
             raise RuntimeError("workspace RPC test selection failed")
         result = subprocess.run(
-            ["cargo", "test", "-p", "aster-server", "--test", "notebook_isolation", "workspace_https_rpc_", "--", "--ignored", "--nocapture"],
+            ["cargo", "test", "--workspace", "--test", "notebook_isolation", "workspace_https_rpc_", "--", "--ignored", "--nocapture"],
             cwd=PROJECT_ROOT, env=env, text=True, capture_output=True,
         )
         output = result.stdout + result.stderr

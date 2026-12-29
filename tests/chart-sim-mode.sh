@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Binding for features/chart-sim-mode.feature: renders the chart and asserts what
+# Binding for charts/aster/chart-sim-mode.feature: renders the chart and asserts what
 # each simulation switch reaches. No cluster is needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -25,6 +25,8 @@ for name in ASTER_SIM_MODE ASTER_ALLOW_PROTECTED_METADATA; do
   fi
 done
 
+echo 'PASS simulation_default for The default chart runs neither simulation switch'
+
 # Simulation mode alone.
 render --set server.simMode=true >"$rendered"
 grep -q 'name: ASTER_SIM_MODE$' "$rendered" || { echo 'simMode did not set ASTER_SIM_MODE' >&2; exit 1; }
@@ -34,6 +36,8 @@ if grep -q 'name: ASTER_ALLOW_PROTECTED_METADATA$' "$rendered"; then
   exit 1
 fi
 
+echo 'PASS simulation_only for Simulation mode alone reaches the server'
+
 # Both switches.
 render --set server.simMode=true --set server.allowProtectedMetadata=true >"$rendered"
 for name in ASTER_SIM_MODE ASTER_ALLOW_PROTECTED_METADATA; do
@@ -41,10 +45,14 @@ for name in ASTER_SIM_MODE ASTER_ALLOW_PROTECTED_METADATA; do
   value_of "$name" | grep -q 'value: "1"' || { echo "$name is not 1" >&2; exit 1; }
 done
 
+echo 'PASS simulation_metadata for Both switches reach the server'
+
 # The metadata policy without simulation mode must not render.
 if render --set server.allowProtectedMetadata=true >"$rendered" 2>/dev/null; then
   echo 'chart accepted the metadata policy without simulation mode' >&2
   exit 1
 fi
+
+echo 'PASS metadata_requires_simulation for The metadata policy without simulation mode is refused at render time'
 
 echo 'chart-sim-mode OK'

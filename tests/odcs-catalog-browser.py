@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix="aster-s7-browser-") as work:
     env = dict(os.environ, ASTER_S7_BROWSER_FIXTURE=str(receipt))
     # Compile before the readiness clock starts: a cold, isolated snapshot can
     # legitimately need more than 60 seconds. Run Cargo's exact artifact below.
-    built = subprocess.run(["cargo", "test", "-p", "aster-server", "--test", "odcs_catalog_view",
+    built = subprocess.run(["cargo", "test", "--workspace", "--test", "odcs_catalog_view",
                             "--no-run", "--message-format=json"], env=env, capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
     binaries = [item["executable"] for line in built.stdout.splitlines()

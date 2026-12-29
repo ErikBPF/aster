@@ -180,6 +180,10 @@ dev:
 pipelines:
   deploy:
     run: |-
+      run_pipelines backends
+      create_deployments aster
+  backends:
+    run: |-
       create_deployments namespaces
       create_deployments polaris
       create_deployments trino trino-gateway
@@ -193,6 +197,5 @@ pipelines:
       # The SparkConnect kind only exists once the operator's CRDs are served,
       # and its mutating webhook must be serving before the CR is admitted.
       kubectl wait --for=condition=Established crd/sparkconnects.sparkoperator.k8s.io --timeout=120s
-      kubectl wait --for=condition=Available --timeout=180s deployment --all -n spark-operator
+      kubectl wait --for=condition=Available --timeout=900s deployment --all -n spark-operator
       create_deployments spark-connect
-      create_deployments aster

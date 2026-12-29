@@ -730,8 +730,7 @@ impl CubeCatalog {
         }
     }
 
-    /// The compiled model: cubes and views, each with its measures and dimensions.
-    async fn meta(&self) -> Result<serde_json::Value> {
+    fn meta_request(&self) -> reqwest::RequestBuilder {
         let url = format!(
             "{}/{}/v1/meta",
             self.endpoint.trim_end_matches('/'),
@@ -741,7 +740,19 @@ impl CubeCatalog {
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
-        let meta: serde_json::Value = Budget::default().json(request, "Cube meta").await?;
+        request
+    }
+
+    /// The compiled model: cubes and views, each with its measures and dimensions.
+    async fn meta(&self) -> Result<serde_json::Value> {
+        let meta = Budget::default()
+            .json(self.meta_request(), "Cube meta")
+            .await?;
+        Self::validate_meta(&meta)?;
+        Ok(meta)
+    }
+
+    fn validate_meta(meta: &serde_json::Value) -> Result<()> {
         let cubes = meta
             .get("cubes")
             .and_then(|v| v.as_array())
@@ -777,7 +788,7 @@ impl CubeCatalog {
                 }
             }
         }
-        Ok(meta)
+        Ok(())
     }
 }
 
@@ -845,11 +856,7 @@ impl Catalog for CubeCatalog {
     }
 
     async fn health(&self) -> Health {
-        match self.meta().await {
-            Ok(_) => Health::Healthy,
-            Err(CoreError::Catalog(_)) => Health::Degraded,
-            Err(_) => Health::Unavailable,
-        }
+        Budget::json_health(self.meta_request(), "Cube meta", Self::validate_meta).await
     }
 
     async fn list_namespaces(&self) -> Result<Vec<Namespace>> {
@@ -1080,17 +1087,12 @@ impl Catalog for OpenMetadataCatalog {
     }
 
     async fn health(&self) -> Health {
-        match Budget::default()
-            .json::<serde_json::Value>(
-                self.request("databases").query(&[("limit", "1")]),
-                "OpenMetadata health",
-            )
-            .await
-        {
-            Ok(_) => Health::Healthy,
-            Err(CoreError::Catalog(_)) => Health::Degraded,
-            Err(_) => Health::Unavailable,
-        }
+        Budget::json_health(
+            self.request("databases").query(&[("limit", "1")]),
+            "OpenMetadata health",
+            |_| Ok(()),
+        )
+        .await
     }
 
     async fn list_namespaces(&self) -> Result<Vec<Namespace>> {

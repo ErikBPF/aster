@@ -60,14 +60,30 @@ def check(page):
     page.get_by_role('button',name='Find action',exact=True).click()
     palette=page.get_by_role('dialog',name='Notebook commands')
     expect(palette).to_be_visible()
-    palette.get_by_label('Search commands').fill('abz')
+    palette.get_by_label('Search commands').focus()
+    page.keyboard.type('abz')
+    expect(palette.get_by_label('Search commands')).to_have_value('abz')
     expect(cells).to_have_count(count)
     page.keyboard.press('Escape')
     expect(palette).to_have_count(0)
+    page.locator('#chat-toggle').click()
+    prompt = page.locator('#chat-prompt')
+    expect(prompt).to_be_enabled()
+    prompt.focus()
+    page.keyboard.type('abz')
+    expect(prompt).to_have_value('abz')
+    expect(cells).to_have_count(count)
+    prompt.fill('')
+    page.locator('#chat-close').click()
+    print('PASS keyboard_mode')
     # Repeated insert keys do not create a stream of cells.
     first.focus()
     page.dispatch_event('.cell','keydown',{'key':'b','repeat':True,'bubbles':True})
     expect(cells).to_have_count(count)
+    page.get_by_role('button', name='Keyboard shortcuts', exact=True).click()
+    expect(help).to_be_visible()
+    page.keyboard.press('Escape')
+    print('PASS shortcut_discovery')
     # Keyboard execution targets the selected range, in document order.
     requests=[]
     def result(route):
@@ -108,6 +124,7 @@ def check(page):
     expect(toolbar).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.set_viewport_size({'width':1440,'height':1100})
+    print('PASS keyboard_execution')
     # Finishing a queued run must not steal focus from a newer editing intent.
     held=[]
     page.route('**/api/query',lambda route:held.append(route))
@@ -160,4 +177,10 @@ def check(page):
     page.evaluate('undoCellOperation(); undoCellOperation()')
     expect(cells).to_have_count(before)
     page.unroute('**/api/query', result)
+    ids = cells.evaluate_all('cs => cs.map(c => c.dataset.id)')
+    page.locator('.add-cell-bottom').click()
+    expect(cells).to_have_count(len(ids) + 1)
+    assert cells.evaluate_all('cs => cs.map(c => c.dataset.id)')[:-1] == ids
+    expect(cells.last).to_have_attribute('data-kind', 'sql')
+    print('PASS append_sql_cell')
     print('NOTEBOOK_KEYBOARD_BROWSER_OK')

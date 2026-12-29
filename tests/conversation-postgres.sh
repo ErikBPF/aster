@@ -14,4 +14,4 @@ podman exec "$name" createdb -U postgres conversations
 port=$(podman port "$name" 5432/tcp | cut -d: -f2)
 export ASTER_TEST_METADATA_URL="postgres://postgres:disposable-test@127.0.0.1:$port/metadata"
 export ASTER_TEST_CONVERSATION_URL="postgres://postgres:disposable-test@127.0.0.1:$port/conversations"
-cargo test -p aster-server --lib postgres_delegation_persists_and_serializes_exchanges -- --ignored --nocapture
+cargo test --workspace --lib postgres_delegation_persists_and_serializes_exchanges -- --ignored --nocapture

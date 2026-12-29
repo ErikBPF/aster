@@ -61,14 +61,15 @@ docker-clippy: build-dev
 features:
     #!/usr/bin/env bash
     set -euo pipefail
-    roots=(features crates)
-    for dir in charts/aster terraform/access-policy; do
+    roots=(crates docker tests/e2e)
+    for dir in features charts/aster terraform/access-policy; do
       if [[ -d "$dir" ]]; then roots+=("$dir"); fi
     done
     for dir in "${roots[@]}"; do
       [[ -d "$dir" && ! -L "$dir" && ! -L "${dir%/*}" ]] || { echo "invalid feature root: $dir"; exit 1; }
     done
-    mapfile -d '' files < <(find "${roots[@]}" \
+    mapfile -d '' files < <(find . -maxdepth 1 -type f -iname '*.feature' -print0)
+    mapfile -d '' -O "${#files[@]}" files < <(find "${roots[@]}" \
       \( -name .terraform -o -path charts/aster/charts \) -prune -o -type f -iname '*.feature' -print0)
     [[ ${#files[@]} -gt 0 ]] || { echo "no .feature files found"; exit 1; }
     fail=0
@@ -87,7 +88,11 @@ bdd-explore: bdd-map
 
 # Exercise module rules and cross-module journeys without CLI tag filters.
 bdd:
-    bash tests/check-bdd.sh cargo test --workspace --test behavior_map --test features --test contracts --test catalog_quality --test protected_catalog --test conversations --test odcs_resolution --lib
+    bash tests/check-bdd.sh cargo test --workspace --tests
+
+bdd-fixtures:
+    cargo build --locked --workspace --bin aster-server --bin aster-controller
+    python3 tests/bdd-fixtures.py
 
 # Completion requires binding every case, including the legacy inventory.
 bdd-complete:
@@ -98,36 +103,64 @@ bdd-complete:
       exit 1
     fi
     just bdd
+    just bdd-tooling
+    just bdd-fixtures
+    just e2e compute
+    just e2e catalog
+    just e2e benchmark
+    just managed-deployment-validation
 
-# Binding for features/repo-setup.feature: tooling assertions run by the gate.
+# Run each repository check once and compare all checkpoints with the index.
+bdd-tooling:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    report=$(mktemp)
+    trap 'rm -f "$report"' EXIT
+    just repo-check e2e-check local-stack-context-check getting-started-check chart-lint docker-image-check | tee "$report"
+    bash tests/check-tooling.sh "$report"
+
+# Run one disposable DevSpace suite. No ambient cluster required.
+e2e suite="compute":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    CONTAINER_ENGINE={{quote(container_engine)}} bash tests/e2e/run.sh {{quote(suite)}}
+
+# Verify deployment wiring without contacting a cluster.
+e2e-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python3 -B tests/e2e/check.py
+
+
+# Binding for repo-setup.feature: tooling assertions run by the gate.
 repo-check: features
     bash tests/repo-setup.sh
 
-# Binding for features/local-stack-context.feature; no native cluster clients run.
+# Binding for local-stack-context.feature; no native cluster clients run.
 local-stack-context-check:
     #!/usr/bin/env bash
     set -euo pipefail
     python3 -B tests/local-stack-context.py
 
-# Binding for features/getting-started.feature; no cluster or containers run.
+# Binding for getting-started.feature; no cluster or containers run.
 getting-started-check:
     #!/usr/bin/env bash
     set -euo pipefail
     python3 -B tests/getting-started.py
 
-# Binding for features/chart-sim-mode.feature; renders the chart only.
+# Binding for charts/aster/chart-sim-mode.feature; renders the chart only.
 chart-sim-mode-check:
     #!/usr/bin/env bash
     set -euo pipefail
     bash tests/chart-sim-mode.sh
 
-# Binding for features/protected-catalog-chart.feature; renders the chart only.
+# Binding for charts/aster/protected-catalog-chart.feature; renders the chart only.
 protected-catalog-chart-check:
     #!/usr/bin/env bash
     set -euo pipefail
     bash tests/protected-catalog-chart.sh
 
-# Binding for features/docker-image.feature; Dockerfile wiring only, so it needs
+# Binding for docker/docker-image.feature; Dockerfile wiring only, so it needs
 # no container engine. The layer-reuse evidence needs one and lives with the
 # change that introduced the split.
 docker-image-check:
@@ -135,7 +168,7 @@ docker-image-check:
     set -euo pipefail
     bash tests/docker-image.sh
 
-# Binding for crates/server/features/db-schema-search-path.feature; disposable Postgres.
+# Binding for crates/server/src/db-schema-search-path.feature; disposable Postgres.
 db-search-path-check:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -148,7 +181,7 @@ providers-check:
 
 # ------------------------------------------------------------------ aggregates
 
-ci: format-check lint test team-browser-validation ai-registry-browser features repo-check providers-check local-stack-context-check getting-started-check chart-lint managed-deployment-validation chart-sim-mode-check protected-catalog-chart-check docker-image-check
+ci: format-check lint test team-browser-validation ai-registry-browser bdd-tooling providers-check managed-deployment-validation chart-sim-mode-check protected-catalog-chart-check
     @echo "CI GREEN (fmt + clippy + tests + browser checks + features + repo + providers + local context + getting started + managed deployment + chart sim mode + protected catalog chart + docker image + chart)"
 
 # Release gate: everything CI checks plus a packaged chart in dist/.
@@ -322,7 +355,7 @@ chart-lint:
     set -euo pipefail
     chart={{chart}}
     kubeconform() {
-        nix shell nixpkgs#kubeconform -c kubeconform -strict -summary -ignore-missing-schemas
+        nix shell nixpkgs#kubeconform -c kubeconform -strict -summary "$@"
     }
     expect_fail() {
         local why=$1
@@ -332,7 +365,10 @@ chart-lint:
             exit 1
         fi
     }
-    helm repo add valkey https://valkey.io/valkey-helm/ --force-update >/dev/null
+    helm_home=$(mktemp -d)
+    trap 'rm -rf "$helm_home"' EXIT
+    export HELM_CONFIG_HOME="$helm_home/config" HELM_CACHE_HOME="$helm_home/cache" HELM_DATA_HOME="$helm_home/data"
+    helm repo add valkey https://valkey.io/valkey-helm/ >/dev/null
     helm dependency build "$chart"
     helm lint --strict "$chart"
     helm template aster "$chart" | kubeconform
@@ -357,14 +393,14 @@ chart-lint:
       --set server.identity.redirectUri=https://aster.example.invalid/a/b/callback)
     printf '%s' "$multi_segment" | kubeconform
     for want in 'value: "/a/b"' 'path: "/a/b/readyz"' 'path: "/a/b/healthz"' '- path: /a/b'; do
-        printf '%s' "$multi_segment" | grep -q -- "$want" || { echo "multi-segment base path missing: $want" >&2; exit 1; }
+        grep -Fq -- "$want" <<<"$multi_segment" || { echo "multi-segment base path missing: $want" >&2; exit 1; }
     done
     helm template aster "$chart" --set metrics.serviceMonitor.enabled=true \
-      --set metrics.serviceMonitor.labels.release=kube-prometheus-stack | kubeconform
+      --set metrics.serviceMonitor.labels.release=kube-prometheus-stack | kubeconform -skip ServiceMonitor
     helm template aster "$chart" --set networkPolicy.enabled=true \
       --set 'networkPolicy.ingressNamespaces={ingress-nginx}' \
       --set 'networkPolicy.metricsNamespaces={monitoring}' \
-      --set metrics.serviceMonitor.enabled=true | kubeconform
+      --set metrics.serviceMonitor.enabled=true | kubeconform -skip ServiceMonitor
     helm template aster "$chart" --set persistence.enabled=false | kubeconform
     helm template aster "$chart" --set postgres.enabled=false \
       --set database.host=db.example.invalid --set secrets.existingSecret=aster-database | kubeconform
@@ -380,7 +416,7 @@ chart-lint:
       --set server.identity.kind=oidc --set server.identity.issuer=https://id.example.invalid \
       --set server.identity.clientSecretSecretName=aster-oidc
     without_assets=$(helm template aster "$chart" --set catalogAssets.enabled=false)
-    if printf '%s' "$without_assets" | grep -q "catalog-assets"; then
+    if grep -Fq "catalog-assets" <<<"$without_assets"; then
         echo "catalogAssets.enabled=false must not render catalog asset resources" >&2
         exit 1
     fi
@@ -516,7 +552,7 @@ build-minikube: require-minikube
     set -euo pipefail
     image=aster-server:local
     "{{container_engine}}" build -t "$image" -f docker/Dockerfile.server .
-    "{{container_engine}}" save --format docker-archive "$image" \
+    "{{container_engine}}" save "$image" \
         | "{{container_engine}}" exec -i {{minikube_profile}} \
             sh -c '
               set -e
@@ -1186,7 +1222,7 @@ ai-registry-test:
 
 # Real notebook/cell UI with controlled model and MCP endpoints; no external actions.
 notebook-ai-browser:
-    ASTER_NOTEBOOK_BROWSER=1 cargo test -p aster-server --test ai_skills notebook_mcp_selection_confirmation_and_replay_are_scoped -- --nocapture
+    cargo test -p aster-server --test ai_skills notebook_browser:: -- --nocapture
 
 # Explicit local demo: registers a mock model/skill and runs synthetic SQL at localhost:8081.
 mock-assistant-e2e:

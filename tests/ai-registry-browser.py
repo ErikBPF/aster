@@ -63,9 +63,13 @@ with sync_playwright() as p:
         expect(page.get_by_role('heading', name='AI workspace', exact=True)).to_be_visible()
 
     def skills_versioning():
+        for title in ('sql-review', '<img src=x onerror=alert(1)>'):
+            register_inert_skill(title)
+
+    def register_inert_skill(title):
         reset()
         page.get_by_role('button', name='New skill', exact=True).click()
-        page.get_by_label('Skill name', exact=True).fill('<img src=x onerror=alert(1)>')
+        page.get_by_label('Skill name', exact=True).fill(title)
         page.get_by_label('Instructions', exact=True).fill('Review SQL without executing it.')
         page.get_by_role('button', name='Add reference file', exact=True).click()
         page.locator('.skill-references > fieldset:visible').get_by_label('File name', exact=True).fill('guide.md')
@@ -82,6 +86,10 @@ with sync_playwright() as p:
         page.get_by_label('Skill version', exact=True).select_option('1')
         expect(page.get_by_label('Instructions', exact=True)).to_have_value('Review SQL without executing it.')
         expect(page.get_by_role('button', name='Save new version', exact=True)).to_be_disabled()
+        page.get_by_role('button',name='Back to library',exact=True).click()
+        row = page.locator('.skill-library-row')
+        expect(row.get_by_role('button', name=title, exact=True)).to_be_visible()
+        expect(row.locator('.skill-library-meta')).to_contain_text('v2')
 
     def skill_sharing():
         reset(skill=True)
@@ -127,6 +135,12 @@ with sync_playwright() as p:
         reset(admin=True, allowed=True, skill=True)
         page.get_by_role('button', name='SQL review', exact=True).click()
         expect(page.locator('#skill-audience option[value="organization"]')).to_have_count(1)
+        page.locator('#skill-editor').get_by_role('button', name='Permissions', exact=True).click()
+        page.get_by_label('Sharing scope', exact=True).select_option('organization')
+        page.get_by_role('button', name='Update sharing', exact=True).click()
+        expect(page.locator('#skill-status')).to_contain_text('Sharing updated')
+        page.get_by_role('button',name='Back to library',exact=True).click()
+        expect(page.locator('.skill-library-meta .badge')).to_have_text('organization')
         page.get_by_role('tab', name='Administration', exact=True).click()
         page.get_by_label('Allowed users', exact=True).fill('alice\nbob')
         page.get_by_label('Allowed teams', exact=True).fill('analytics')

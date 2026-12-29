@@ -432,6 +432,11 @@ mod tests {
             document["context"]
         );
         assert!(text.starts_with("# aster notebook v3\n"));
+        assert!(text.contains("# context: "));
+        let old =
+            Notebook::from_text("# aster notebook v1\n# title: Sales\n-- cell c1\nSELECT 1\n")
+                .unwrap();
+        assert!(old.context.is_none());
         assert_eq!(
             serde_json::to_value(&parsed.cells[0]).unwrap(),
             document["cells"][0]

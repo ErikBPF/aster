@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Binding for features/repo-setup.feature.
+# Binding for repo-setup.feature.
 #
 # These are tooling assertions, so they are checked here instead of through a
 # Gherkin runner: every check prints what it verified, and any failure exits
@@ -21,6 +21,12 @@ check() {
   fi
 }
 
+checkpoint() {
+  if (( failures == 0 )); then
+    echo "TOOLING_PASS $1"
+  fi
+}
+
 contains() {
   grep -Eq "$2" "$1"
 }
@@ -32,12 +38,25 @@ for tool in cargo rustc rustfmt clippy just; do
   check "devenv.nix provides ${tool}" contains devenv.nix "pkgs\\.${tool}"
 done
 check "devenv.nix provides helm" contains devenv.nix 'pkgs\.kubernetes-helm'
-check "rust-toolchain.toml pins a channel" contains rust-toolchain.toml 'channel'
+check "rust-toolchain.toml pins a channel" contains rust-toolchain.toml '^channel = "[0-9]+[.][0-9]+[.][0-9]+"$'
+checkpoint declared_toolchain
 
 # --- one gate ----------------------------------------------------------------
-check "justfile defines a ci gate" contains justfile '^ci:'
-check "the ci gate includes the repository contract" contains justfile 'repo-check'
-check "devenv enterTest runs just" contains devenv.nix 'just ci'
+for recipe in format-check lint test team-browser-validation ai-registry-browser managed-deployment-validation bdd-tooling; do
+  check "the local gate runs $recipe" contains justfile "^ci: ([a-z-]+ )*$recipe( |$)"
+done
+tooling_gate() {
+  just --show bdd-tooling | grep -E "^[[:space:]]*just ([a-z0-9-]+ )*$1( |$)"
+}
+for recipe in repo-check e2e-check local-stack-context-check getting-started-check chart-lint docker-image-check; do
+  check "the tooling gate runs $recipe" tooling_gate "$recipe"
+done
+check "the repository contract includes feature discovery" contains justfile '^repo-check: features'
+check "devenv enterTest runs the same gate" awk '
+  /^  enterTest =/ {entry=1; next}
+  entry && /^    just ci$/ {found=1}
+  END {exit !found}
+' devenv.nix
 
 # --- the gate runs in CI -----------------------------------------------------
 check "the test workflow exists" test -f .github/workflows/test.yml
@@ -141,9 +160,6 @@ for browser in team-browser ai-registry-browser; do
 done
 check "CI runs the deployment check with Terraform" \
   step_contains "Managed deployment" "TERRAFORM_BIN=terraform python3 tests/managed-deployment.py"
-for recipe in team-browser-validation ai-registry-browser managed-deployment-validation; do
-  check "the local gate runs $recipe" contains justfile "^ci: .* $recipe( |$)"
-done
 
 check "the test workflow restores the compiled target" \
   step_contains "Restore target cache" "path: target/debug"
@@ -213,17 +229,33 @@ check "every workflow action is pinned to a full commit SHA" \
     done < <(grep -rh "uses:" .github/workflows/)
   '
 
+check "the workflow installs protobuf includes" step_contains "Install protoc" "libprotobuf-dev"
+check "the workflow groups concurrent builds by ref" contains .github/workflows/test.yml 'group: .*github[.]ref'
+check "cargo cache restore precedes the gate and save follows it" awk '
+  /- name: Restore cargo cache$/ {restore=NR}
+  /- name: Format$/ {start=NR}
+  /- name: Managed deployment$/ {finish=NR}
+  /- name: Save cargo cache$/ {save=NR}
+  END {exit !(restore && restore < start && start < finish && finish < save)}
+' .github/workflows/test.yml
+checkpoint workflow_triggers
+
 # --- contracts sit next to their code ---------------------------------------
 check "the features recipe covers root, legacy and colocated contracts" \
   bash -c '
     set -euo pipefail
+    grep -Fq "[repo-setup.feature](../repo-setup.feature)" docs/behavior-index.md
+    grep -Fq ".feature](../docker/" docs/behavior-index.md
     count=$(grep -Fc ".feature](" docs/behavior-index.md)
     just features | grep -Fx "features OK: $count file(s)"
   '
 
+check "the inventory exercises duplicate titles within a feature" contains crates/server/tests/behavior_map.rs 'fn duplicate_scenario_titles[(][)]'
+checkpoint contract_discovery
+
 # Use a fixed miniature index so the two runners always have distinct totals.
 check_bdd_reports() (
-  local wrapper="$PWD/tests/check-bdd.sh" fixture
+  local wrapper="$PWD/tests/check-bdd.sh" tooling="$PWD/tests/check-tooling.sh" fixture
   fixture=$(mktemp -d) || exit 1
   trap 'rm -rf "$fixture"' EXIT
   cd "$fixture" && mkdir docs || exit 1
@@ -241,8 +273,22 @@ check_bdd_reports() (
   report "${all[@]}" 'test example ... ok' || exit 1
   if report "${all[@]}" 'test example ... ok' 'test example ... ok'; then exit 1; fi
   if report "${all[@]}" 'test example ... ignored'; then exit 1; fi
+
+  echo '- Repository test `demo` for sample.feature' >docs/behavior-index.md
+  tooling_report() {
+    printf '%s\n' "$@" >report && bash "$tooling" report
+  }
+  tooling_report 'TOOLING_PASS demo' || exit 1
+  : >report || exit 1
+  if bash "$tooling" report; then exit 1; fi
+  if tooling_report 'TOOLING_PASS: demo'; then exit 1; fi
+  if tooling_report 'TOOLING_PASS other'; then exit 1; fi
+  if tooling_report 'TOOLING_PASS demo' 'TOOLING_PASS demo'; then exit 1; fi
+  if tooling_report 'TOOLING_PASS demo' 'TOOLING_PASS extra'; then exit 1; fi
 )
-check "BDD summaries reject swapped, skipped, empty and missing runners" check_bdd_reports
+check "BDD summaries reject swapped, skipped, empty, missing, duplicate and extra results" check_bdd_reports
+
+checkpoint local_ci_gate
 
 # --- local stack -------------------------------------------------------------
 check "docker-compose.yml declares postgres, server and controller" \
@@ -268,13 +314,22 @@ for file in charts/aster/Chart.yaml charts/aster/values.yaml charts/aster/values
   check "${file} exists" test -f "$file"
 done
 check "the chart ships a Secret template" test -f charts/aster/templates/secret.yaml
-check "the justfile renders and validates the chart" contains justfile 'kubeconform'
+chart_validation() {
+  local recipe
+  recipe=$(just --show chart-lint) &&
+    grep -Fq 'helm template aster "$chart" | kubeconform' <<<"$recipe" &&
+    grep -Fq 'kubeconform -strict -summary' <<<"$recipe"
+}
+check "the justfile renders and validates the default chart" chart_validation
 check "the chart exposes a configurable image repository" \
   contains charts/aster/values.schema.json '"repository"'
 check "the chart names no private registry" \
   bash -c '! grep -qiE "harbor" charts/aster/values.yaml charts/aster/values.schema.json charts/aster/templates/*.yaml'
 check "the values schema accepts an immutable digest" \
   contains charts/aster/values.schema.json 'sha256:\[0-9a-f\]\{64\}'
+# bdd-tooling also requires chart-lint to render and validate successfully.
+checkpoint chart_rendering
+
 check "the chart defaults to the Docker Hub image for its version" \
   bash -c '
     set -euo pipefail
@@ -305,6 +360,8 @@ check "the release workflow publishes multi-architecture images on native runner
     set -euo pipefail
     grep -Fq "runner: ubuntu-latest" .github/workflows/release.yml
     grep -Fq "runner: ubuntu-24.04-arm" .github/workflows/release.yml
+    grep -Fq "platform: linux/amd64" .github/workflows/release.yml
+    grep -Fq "platform: linux/arm64" .github/workflows/release.yml
     grep -Fq "matrix.platform" .github/workflows/release.yml
     grep -Fq "docker buildx imagetools create" .github/workflows/release.yml
     ! grep -Fq "setup-qemu-action" .github/workflows/release.yml
@@ -318,13 +375,24 @@ check "the chart does not mark the release as Artifact Hub pre-release" \
 check "the chart carries Artifact Hub links" \
   contains charts/aster/Chart.yaml 'artifacthub.io/links:'
 
+checkpoint release_defaults
+
 # --- secrets -----------------------------------------------------------------
-check "no tracked *.secrets.json" \
-  bash -c '! git ls-files -z | tr "\0" "\n" | grep -q "\.secrets\.json$"'
-check "no tracked .env file" bash -c '! git ls-files -z | tr "\0" "\n" | grep -qE "(^|/)\.env$"'
+no_tracked_secrets() {
+  local tracked
+  tracked=$(git ls-files -- '*.secrets.json' '.env' '*/.env') && [[ -z "$tracked" ]]
+}
+check "no tracked *.secrets.json or .env" no_tracked_secrets
+for key in database_url state_url oidc_client_secret; do
+  check "the server reads $key from a Secret" bash -c '
+    grep -A2 "secretKeyRef:" charts/aster/templates/server-deployment.yaml | grep -Eq "key: $1$"
+  ' _ "$key"
+done
 check "values.yaml carries no credential keys" \
   bash -c '! sed "s/#.*//" charts/aster/values.yaml | grep -Eq "client_secret|api_key|password"'
 check ".gitignore covers local secrets" bash -c 'grep -q "\*.secrets.json" .gitignore && grep -q "^\.env$" .gitignore'
+
+checkpoint secret_sources
 
 if [ "$failures" -ne 0 ]; then
   echo "repo-setup FAILED (${failures} check(s))" >&2

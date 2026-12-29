@@ -86,7 +86,7 @@ for**. Both fit the existing port model; neither needs a new core abstraction in
    namespaces, measures and dimensions become columns named as Cube's SQL API names
    them, and the configured `catalog` carries the base path (default `cubejs-api`).
    Verified against a stub serving `/cubejs-api/v1/meta`; contract in
-   `crates/catalogs/features/cube-catalog.feature`.
+   `crates/catalogs/src/cube-browsing.feature`.
 3. **`kind=openmetadata` enrichment. — read path done 2026-09-18.** Schemas and tables
    are browsable, with column types (`dataTypeDisplay` preferred) and nullability from
    the column `constraint`. **Decided: OpenMetadata is a source we also read from**, not
