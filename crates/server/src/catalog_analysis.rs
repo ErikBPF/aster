@@ -14,6 +14,7 @@ fn denied() -> CoreError {
 pub(crate) async fn contract(
     state: &AppState,
     principal: &Principal,
+    headers: &HeaderMap,
     id: &str,
     table: &TableRef,
     columns: &Value,
@@ -38,10 +39,12 @@ pub(crate) async fn contract(
         .iter()
         .find(|d| d.selection.path == binding.path)?;
     let selection = &artifact.selection;
-    let context = crate::contract_reads::read_for_principal(
+    let token = crate::session_provider_token(state, headers).await;
+    let context = crate::contract_reads::read_as(
         state,
         principal,
         Some((&selection.path, &selection.sha256)),
+        token.as_deref(),
     )
     .await
     .ok()?;
@@ -289,7 +292,8 @@ pub(crate) async fn inspect(
         return Ok(unavailable);
     }
     let columns: Vec<String> = if state.compiled_contracts.is_some() {
-        let Some(contract) = contract(state, caller, id, table, &json!(schema.columns)).await
+        let Some(contract) =
+            contract(state, caller, headers, id, table, &json!(schema.columns)).await
         else {
             return Ok(unavailable);
         };
