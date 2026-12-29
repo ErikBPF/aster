@@ -105,6 +105,7 @@ bdd-complete:
     just bdd
     just bdd-tooling
     just bdd-fixtures
+    just e2e starrocks
     just e2e compute
     just e2e catalog
     just e2e benchmark
@@ -120,7 +121,7 @@ bdd-tooling:
     bash tests/check-tooling.sh "$report"
 
 # Run one disposable DevSpace suite. No ambient cluster required.
-e2e suite="compute":
+e2e suite="starrocks":
     #!/usr/bin/env bash
     set -euo pipefail
     CONTAINER_ENGINE={{quote(container_engine)}} bash tests/e2e/run.sh {{quote(suite)}}
@@ -700,7 +701,7 @@ sim-tunnel: require-minikube
 
 # Real Authentik browser login plus StarRocks -> Polaris query. Uses temporary
 # recipe-owned loopback forwards and fails if either port is already in use.
-sim-e2e: require-minikube
+sim-e2e suite="login": require-minikube
     #!/usr/bin/env bash
     set -euo pipefail
     work=$(mktemp -d)
@@ -748,7 +749,11 @@ sim-e2e: require-minikube
     fi
     cd {{quote(root)}}
     export PLAYWRIGHT_CHROMIUM="${PLAYWRIGHT_CHROMIUM:-${ASTER_BROWSER_EXECUTABLE:-}}"
-    python3 tests/aster-sim-login.py
+    case {{quote(suite)}} in
+        login) python3 tests/aster-sim-login.py ;;
+        starrocks) python3 tests/e2e/starrocks/probe.py {{quote(kube_context)}} ;;
+        *) exit 2 ;;
+    esac
 
 # One command from a bare host with direnv/devenv active: start minikube, build
 # and side-load the server image, deploy the example with native DevSpace

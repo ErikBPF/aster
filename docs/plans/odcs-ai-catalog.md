@@ -1,5 +1,31 @@
 # ODCS-first AI, semantics and catalog plan
 
+## StarRocks first and partial disclosure (r26)
+
+> 1 - ODCS contracts should come from a obj storage path; 2 - Show contracts, but not tables; 3 - yes. Focus on making e2e work on starrocks
+
+**Scope.** Exercise StarRocks before the other engines. The disposable
+[environment](../../tests/e2e/starrocks/run.sh) seeds one private
+`s3://aster-odcs/<sha256>/compiled/sales.yaml` object, verifies the downloaded
+bytes against the independent digest and mounts the resulting pinned bundle.
+This tests staging. Aster has no object-store credentials and does not poll the bucket.
+
+**Examples and delivery.** [Caller access](../../tests/e2e/starrocks/caller-access.feature)
+binds to [two Authentik sessions](../../tests/e2e/starrocks/probe.py) in
+`just e2e starrocks`. Both users can run SQL. Only Alice may read orders,
+customer and an uncovered table. Polaris lets Bob browse orders alone.
+[Partial disclosure](../../crates/server/src/partial-contract.feature)
+returns only the sales contract header with its selection reference.
+Direct navigation cannot recover the schema or source. Revoking the last
+browse permission must remove even that header. [Physical discovery](../../crates/server/src/polaris-inventory.feature)
+follows the caller's catalog listing independently of bundle coverage.
+
+**Limits.** Keep Spark, Delta, derived previews and the remaining domain
+policy work separate. Existing team rules still govern legacy unprotected
+bundles. A positive SQL control cannot establish read isolation. In the
+first trial Bob read orders with only browse permission when StarRocks
+had static storage keys. Keep that denial as a required assertion.
+
 ## Catalog authority and StarRocks validation (r25)
 
 **Accepted direction, 2026-12-29.** This section supersedes the universal

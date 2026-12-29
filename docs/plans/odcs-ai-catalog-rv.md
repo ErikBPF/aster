@@ -8,6 +8,48 @@
 > Candidate validation must be recorded separately; old commit/image references
 > remain original evidence identifiers, not rewritten-source verification.
 
+## StarRocks caller permissions r26
+
+The [caller scenarios](../../tests/e2e/starrocks/caller-access.feature) use
+two authenticated users with the same engine grant. The previous compiled
+inventory refused Alice's table list with HTTP 403. The previous StarRocks
+simulation returned orders to Bob with HTTP 200 despite his metadata-only
+grant. Static storage keys let a successful metadata load become a data read.
+
+The disposable simulation now requests temporary storage credentials on
+Iceberg loads. See the [StarRocks security setup](https://docs.starrocks.io/docs/data_source/catalog/iceberg/iceberg_rest_security/)
+and [Polaris credential reference](https://polaris.apache.org/releases/1.9.0/vended-credentials/).
+The initializer verifies JWT and credential vending. Recreate an existing
+simulation before testing. The new readiness check rejects the old catalog.
+
+On the first disposable cluster, `bash tests/e2e/verify.sh starrocks just sim-e2e starrocks`
+passed all three checkpoints. Alice read orders, customer and uncovered
+region. Bob executed a constant query and could browse only orders.
+Both table reads generated fresh Polaris denials for Bob on the named
+table. StarRocks closed the channel on a forbidden load, which Aster can
+report as HTTP 502. The probe requires the corresponding catalog denial
+and refuses any returned rows.
+
+Alice's response included the exact stored ODCS. Bob's contract showed
+the ID and version with no schema, table options or source. After removing
+the Polaris role, Bob's old session lost the list entry and direct detail.
+Refreshing cleared the displayed header. Alice retained access.
+
+**Clean rerun, 2026-12-29.** From the delivery worktree based on
+`2dbd802`, `just e2e starrocks` printed `starrocks_query`,
+`starrocks_contract` and `starrocks_revoke`, followed by `E2E_PASS starrocks`
+after cleanup. The rerun required a successful compute query in Bob's
+existing session after revocation, a successful empty list, a rejected
+direct reference and a completed browser refresh. Both disposable
+clusters were removed.
+
+The scenario uses an immutable staged object, simulated OIDC and a
+development metadata switch. It does not exercise production routing,
+service accounts, domain-required contracts or engine authorization after
+a previously successful data read is revoked. Keep other engine work
+separate. Roll back by removing the disposable environment and reverting
+the change together. Never use the old static-key setup to validate isolation.
+
 ## Public publication preparation, 2026-10-09
 
 The user authorized publishing this repository and its accumulated changes, then
